@@ -1,0 +1,676 @@
+@page "/"
+@implements IAsyncDisposable
+@inject SimulationSession Session
+@inject JsonSimulationRepository Repository
+@inject IJSRuntime JS
+
+<PageTitle>ASUL | Simulación social</PageTitle>
+
+<section class="hero">
+    <div>
+        <p class="eyebrow">ASUL v5 · SIMULACIÓN SOCIAL INTEGRAL · SEMILLA 12345</p>
+        <h1>Observa cómo evoluciona <span>Asul</span>.</h1>
+        <p class="hero-copy">Un laboratorio social para explorar economía, instituciones, derechos y sostenibilidad. Las reglas se pueden probar; los derechos fundamentales no son variables que se puedan desactivar.</p>
+    </div>
+    <div class="status-card">
+        <span class="status-dot @(Simulation.IsRunning ? "running" : "paused")"></span>
+        <div>
+            <strong>@(Simulation.IsRunning ? "Simulación activa" : "Simulación pausada")</strong>
+            <small>Día @Simulation.CurrentDay</small>
+        </div>
+    </div>
+</section>
+
+<section class="control-row">
+    <button class="button primary" @onclick="Start">Iniciar</button>
+    <button class="button" @onclick="Pause">Pausar</button>
+    <button class="button" @onclick="AdvanceOneDay">Avanzar un día</button>
+    <button class="button subtle" @onclick="Save">Descargar partida JSON</button>
+    <label class="button subtle file-button">Cargar partida JSON <InputFile OnChange="LoadFromFile" accept=".json,application/json" /></label>
+    <span class="save-status">@saveMessage</span>
+</section>
+
+<section class="metric-grid">
+    <article class="metric-card"><span>Población</span><strong>@Simulation.Population.TotalPopulation</strong><small>Ciudadanos registrados</small></article>
+    <article class="metric-card"><span>Barrios</span><strong>@Simulation.Neighborhoods.TotalNeighborhoods</strong><small>Asambleas territoriales previstas</small></article>
+    <article class="metric-card"><span>Fondo común</span><strong>@Simulation.Economy.TreasuryBalance.ToString("C0", CultureInfo.GetCultureInfo("es-MX"))</strong><small>Saldo disponible</small></article>
+    <article class="metric-card"><span>Felicidad media</span><strong>@Simulation.Population.AverageHappiness.ToString("0.0")<small class="unit"> / 100</small></strong><small>Indicador experimental</small></article>
+    <article class="metric-card"><span>Organizaciones</span><strong>@Simulation.Organizations.TotalOrganizations</strong><small>@Simulation.Organizations.PrivateCompanyCount empresas · @Simulation.Organizations.WorkerCooperativeCount cooperativas · @Simulation.Organizations.PublicEnterpriseCount públicas</small></article>
+    <article class="metric-card"><span>Contratos activos</span><strong>@Simulation.LaborMarket.ActiveEmploymentCount</strong><small>Relaciones laborales registradas</small></article>
+    <article class="metric-card"><span>Ventas registradas</span><strong>@Money(Simulation.Marketplace.TotalSales)</strong><small>@Simulation.Marketplace.Transactions.Count operaciones de mercado</small></article>
+    <article class="metric-card"><span>Presupuesto público</span><strong>@Money(Simulation.PublicBudget.AvailableBalance)</strong><small>Saldo para servicios esenciales</small></article>
+</section>
+
+<section class="content-grid">
+    <article class="panel world-panel">
+        <div class="panel-heading">
+            <div><p class="eyebrow">VISTA GENERAL</p><h2>Territorio de Asul</h2></div>
+            <span class="panel-label">2D · ESQUEMA</span>
+        </div>
+        <canvas id="asul-world" width="900" height="380" aria-label="Representación esquemática de los tres barrios"></canvas>
+        <div class="neighborhood-list">
+            @foreach (var neighborhood in Simulation.Neighborhoods.Neighborhoods)
+            {
+                <div class="neighborhood-row"><span class="neighborhood-symbol"></span><span>@neighborhood.Name</span><strong>@neighborhood.Population habitantes</strong></div>
+            }
+        </div>
+    </article>
+    <article class="panel stats-panel">
+        <p class="eyebrow">CONDICIONES SOCIALES</p>
+        <h2>Indicadores</h2>
+        <MetricBar Label="Salud promedio" Value="@Simulation.Population.AverageHealth" />
+        <MetricBar Label="Felicidad promedio" Value="@Simulation.Population.AverageHappiness" />
+        <div class="divider"></div>
+        <div class="stat-line"><span>Edad media</span><strong>@Simulation.Population.AverageAge.ToString("0.0") años</strong></div>
+        <div class="stat-line"><span>Ingreso básico</span><strong>@Simulation.Economy.BasicIncomeAmount.ToString("C0", CultureInfo.GetCultureInfo("es-MX"))</strong></div>
+        <p class="note">Los indicadores son datos del modelo, no mediciones de personas reales.</p>
+    </article>
+</section>
+
+@if (Simulation.BasicNeeds.LastReport is { } needsReport)
+{
+    <section class="panel needs-panel">
+        <div class="panel-heading">
+            <div><p class="eyebrow">VIDA COTIDIANA · MES @needsReport.Period</p><h2>Canasta básica y poder adquisitivo</h2></div>
+            <span class="panel-label">ESTIMACIÓN DEL MODELO</span>
+        </div>
+        <div class="needs-metrics">
+            <article class="needs-metric"><span>Coste medio de la canasta</span><strong>@Money(needsReport.AverageBasketCost)</strong><small>Por residente y mes</small></article>
+            <article class="needs-metric"><span>Asequibilidad media por residente</span><strong>@needsReport.AverageAffordabilityRatio.ToString("P1", CultureInfo.GetCultureInfo("es-MX"))</strong><small>Estimación antes de las compras del mes</small></article>
+            <article class="needs-metric"><span>Canasta totalmente asequible</span><strong>@needsReport.CitizensAbleToAffordBasket / @needsReport.AssessedCitizens</strong><small>Residentes con saldo suficiente</small></article>
+            <article class="needs-metric"><span>Por debajo del coste de referencia</span><strong>@needsReport.CitizensBelowBasket</strong><small>Requieren más poder adquisitivo o apoyo</small></article>
+        </div>
+        <div class="needs-detail-grid">
+            <div>
+                <h3>Costes de referencia por necesidad</h3>
+                <div class="needs-table">
+                    <div class="needs-table-row needs-table-head"><span>Necesidad</span><span>Adulto</span><span>Menor</span></div>
+                    @foreach (var need in Simulation.BasicNeeds.Catalog.Definitions)
+                    {
+                        <div class="needs-table-row">
+                            <span>@need.DisplayName</span>
+                            <strong>@Money(need.AdultMonthlyCost)</strong>
+                            <strong>@Money(need.MinorMonthlyCost)</strong>
+                        </div>
+                    }
+                </div>
+            </div>
+            <div>
+                <h3>Menor capacidad de compra</h3>
+                @if (needsReport.Citizens.Count == 0)
+                {
+                    <p class="note">No hay residentes para evaluar.</p>
+                }
+                else
+                {
+                    @foreach (var person in needsReport.Citizens.OrderBy(item => item.AffordabilityRatio).ThenBy(item => item.CitizenName).Take(5))
+                    {
+                        <div class="needs-person-row">
+                            <span><strong>@person.CitizenName</strong><small>@(person.Age < 18 ? "Menor" : "Adulto") · @Money(person.AvailableCash) disponibles</small></span>
+                            <strong>@person.AffordabilityRatio.ToString("P1", CultureInfo.GetCultureInfo("es-MX"))</strong>
+                        </div>
+                    }
+                }
+            </div>
+        </div>
+        <p class="note needs-disclaimer">Los costes son parámetros experimentales. Este panel mide el poder adquisitivo previo al consumo; las compras efectivas y los servicios realmente entregados se muestran por separado.</p>
+    </section>
+}
+
+@if (Simulation.LastPublicServiceReport is { } serviceReport)
+{
+    <section class="panel services-panel">
+        <div class="panel-heading">
+            <div><p class="eyebrow">SERVICIOS ESENCIALES · MES @serviceReport.Period</p><h2>Capacidad y cobertura pública</h2></div>
+            <span class="panel-label">ENTREGAS FINANCIADAS</span>
+        </div>
+        <div class="needs-metrics">
+            <article class="needs-metric"><span>Servicios por residente entregados</span><strong>@serviceReport.TotalServiceSlotsDelivered</strong><small>Una unidad corresponde a un residente atendido en un servicio</small></article>
+            <article class="needs-metric"><span>Coste total de prestación</span><strong>@Money(serviceReport.TotalCost)</strong><small>Descontado del presupuesto público</small></article>
+            <article class="needs-metric"><span>Presupuesto disponible</span><strong>@Money(Simulation.PublicBudget.AvailableBalance)</strong><small>Saldo restante para otros servicios</small></article>
+            <article class="needs-metric"><span>Servicios configurados</span><strong>@Simulation.PublicServices.Capacities.Count(item => item.MonthlyCapacity > 0)</strong><small>Con capacidad mensual mayor que cero</small></article>
+        </div>
+        <div class="needs-table">
+            <div class="needs-table-row needs-table-head"><span>Servicio</span><span>Demanda</span><span>Atendidos</span><span>Coste</span></div>
+            @foreach (var delivery in serviceReport.Deliveries.Where(item => item.Service != ASUL.Core.Economy.PublicServiceType.Environment))
+            {
+                <div class="needs-table-row service-table-row">
+                    <span>@PublicServiceLabel(delivery.Service)</span>
+                    <strong>@delivery.ResidentsDemanding</strong>
+                    <strong>@delivery.ResidentsServed</strong>
+                    <strong>@Money(delivery.TotalCost)</strong>
+                </div>
+            }
+        </div>
+        <p class="note">La atención está limitada por la capacidad configurada y el saldo del presupuesto. El orden de prioridad del modelo se describe en la documentación técnica.</p>
+    </section>
+}
+
+@if (Simulation.LastConsumptionReport is { } consumptionReport)
+{
+    <section class="panel consumption-panel">
+        <div class="panel-heading">
+            <div><p class="eyebrow">VIDA COTIDIANA · MES @consumptionReport.Period</p><h2>Consumo efectivo y necesidades no cubiertas</h2></div>
+            <span class="panel-label">COMPRAS Y SERVICIOS REGISTRADOS</span>
+        </div>
+        <div class="needs-metrics">
+            <article class="needs-metric"><span>Cumplimiento medio</span><strong>@consumptionReport.AverageFulfillmentRatio.ToString("P1", CultureInfo.GetCultureInfo("es-MX"))</strong><small>Necesidades cubiertas por mercado o servicio público</small></article>
+            <article class="needs-metric"><span>Gasto real en el mercado</span><strong>@Money(consumptionReport.TotalMarketSpending)</strong><small>Dinero transferido a organizaciones vendedoras</small></article>
+            <article class="needs-metric"><span>Residentes con todas las necesidades cubiertas</span><strong>@consumptionReport.FullySatisfiedCitizens / @consumptionReport.AssessedCitizens</strong><small>En el modelo de siete necesidades</small></article>
+            <article class="needs-metric"><span>Unidades mensuales no cubiertas</span><strong>@consumptionReport.TotalUnmetNeedUnits.ToString("0.##")</strong><small>Una unidad equivale a un paquete mensual completo</small></article>
+        </div>
+        <div class="needs-detail-grid">
+            <div>
+                <h3>Resultado por necesidad</h3>
+                <div class="needs-table">
+                    <div class="needs-table-row needs-table-head"><span>Necesidad</span><span>Comprado</span><span>Público</span><span>Pendiente</span></div>
+                    @foreach (var needDefinition in Simulation.BasicNeeds.Catalog.Definitions)
+                    {
+                        var outcomes = consumptionReport.Citizens.SelectMany(person => person.Needs).Where(item => item.Type == needDefinition.Type).ToArray();
+                        <div class="needs-table-row service-table-row">
+                            <span>@needDefinition.DisplayName</span>
+                            <strong>@outcomes.Sum(item => item.PurchasedQuantity).ToString("0.##")</strong>
+                            <strong>@outcomes.Sum(item => item.PubliclyProvidedQuantity).ToString("0.##")</strong>
+                            <strong>@outcomes.Sum(item => item.UnmetQuantity).ToString("0.##")</strong>
+                        </div>
+                    }
+                </div>
+            </div>
+            <div>
+                <h3>Residentes con menor cobertura</h3>
+                @foreach (var person in consumptionReport.Citizens.OrderBy(item => item.OverallFulfillmentRatio).ThenBy(item => item.CitizenName).Take(5))
+                {
+                    <div class="needs-person-row">
+                        <span><strong>@person.CitizenName</strong><small>Saldo restante @Money(person.MoneyAfter)</small></span>
+                        <strong>@person.OverallFulfillmentRatio.ToString("P1", CultureInfo.GetCultureInfo("es-MX"))</strong>
+                    </div>
+                }
+            </div>
+        </div>
+        <p class="note needs-disclaimer">Una unidad de mercado representa un paquete mensual de esa necesidad, no una cantidad física homogénea. La cobertura pública sustituye la compra de esa categoría para el residente atendido. Salud y felicidad cambian mediante una heurística experimental de cumplimiento; no es un modelo médico o psicológico.</p>
+    </section>
+}
+
+<section class="panel economic-panel">
+    <div class="panel-heading">
+        <div><p class="eyebrow">ACTIVIDAD PRODUCTIVA</p><h2>Empresas y cooperativas</h2></div>
+        <span class="panel-label">CONTABILIDAD DEL MODELO</span>
+    </div>
+    @if (Simulation.Organizations.TotalOrganizations == 0)
+    {
+        <p class="note">Todavía no hay organizaciones registradas. Los módulos de contratación, producción e intercambio están disponibles en el motor, pero aún no se han creado entidades iniciales.</p>
+    }
+    else
+    {
+        <div class="organization-list">
+            @foreach (var organization in Simulation.Organizations.Organizations)
+            {
+                <div class="organization-row">
+                    <div><strong>@organization.Name</strong><small>@OrganizationTypeLabel(organization.Type)</small></div>
+                    <div><small>Saldo</small><strong>@Money(organization.CashBalance)</strong></div>
+                    <div><small>Existencias</small><strong>@organization.Inventory.Values.Sum().ToString("0.##")</strong></div>
+                    <div><small>Resultado acumulado</small><strong>@Money(organization.NetResult)</strong></div>
+                </div>
+            }
+        </div>
+    }
+    <div class="divider"></div>
+    <div class="report-grid">
+        <div><small>Adultos sin contrato laboral</small><strong>@Simulation.LaborMarket.UnemployedWorkingAgeCount(Simulation.Population)</strong></div>
+        <div><small>Salarios pagados acumulados</small><strong>@Money(Simulation.Organizations.Organizations.Sum(o => o.TotalWagesPaid))</strong></div>
+        <div><small>Gasto público registrado</small><strong>@Money(Simulation.PublicBudget.TotalSpent)</strong></div>
+        <div><small>Impuestos recaudados en el último ciclo</small><strong>@Money(Simulation.LastMonthlyReport?.TaxesCollected ?? 0m)</strong></div>
+    </div>
+</section>
+
+@if (Simulation.LastMonthlyReport is not null)
+{
+    <section class="panel monthly-panel">
+        <p class="eyebrow">ÚLTIMO CICLO ECONÓMICO</p>
+        <h2>Mes @Simulation.LastMonthlyReport.Period</h2>
+        <div class="report-grid">
+            <div><small>Ingresos pagados</small><strong>@Money(Simulation.LastMonthlyReport.GrossIncomePaid)</strong></div>
+            <div><small>Nómina laboral</small><strong>@Money(Simulation.LastMonthlyReport.PayrollPaid)</strong></div>
+            <div><small>Impuestos recaudados</small><strong>@Money(Simulation.LastMonthlyReport.TaxesCollected)</strong></div>
+            <div><small>Ingreso básico distribuido</small><strong>@(Simulation.LastMonthlyReport.BasicIncomeDistributed ? "Sí" : "No")</strong></div>
+            <div><small>Salarios pendientes</small><strong>@Money(Simulation.LastMonthlyReport.OutstandingWageArrears)</strong></div>
+            <div><small>Saldo del tesoro</small><strong>@Money(Simulation.LastMonthlyReport.TreasuryAfter)</strong></div>
+        </div>
+    </section>
+}
+
+@if (Simulation.History.Records.Count > 0)
+{
+    <section class="panel history-panel">
+        <div class="panel-heading">
+            <div><p class="eyebrow">SERIE TEMPORAL · ÚLTIMOS 12 MESES</p><h2>Evolución de la sociedad</h2></div>
+            <span class="panel-label">HISTORIAL AGREGADO</span>
+        </div>
+        <div class="history-legend">
+            <span><i class="history-dot coverage"></i>Cobertura de necesidades</span>
+            <span><i class="history-dot health"></i>Salud media</span>
+            <span><i class="history-dot happiness"></i>Felicidad media</span>
+        </div>
+        <div class="history-list">
+            @foreach (var record in Simulation.History.Records.TakeLast(12).Reverse())
+            {
+                <article class="history-row">
+                    <div class="history-month"><strong>Mes @record.Period</strong><small>Día @record.Day · @record.Population residentes</small></div>
+                    <div class="history-indicators">
+                        <div class="history-indicator">
+                            <div class="history-label"><span>Cobertura de necesidades</span><strong>@record.AverageNeedFulfillment.ToString("P1", CultureInfo.GetCultureInfo("es-MX"))</strong></div>
+                            <div class="history-track"><span class="coverage-fill" style="@ProgressStyle(record.AverageNeedFulfillment)"></span></div>
+                        </div>
+                        <div class="history-indicator">
+                            <div class="history-label"><span>Salud media</span><strong>@record.AverageHealth.ToString("0.0") / 100</strong></div>
+                            <div class="history-track"><span class="health-fill" style="@ProgressStyle((decimal)record.AverageHealth / 100m)"></span></div>
+                        </div>
+                        <div class="history-indicator">
+                            <div class="history-label"><span>Felicidad media</span><strong>@record.AverageHappiness.ToString("0.0") / 100</strong></div>
+                            <div class="history-track"><span class="happiness-fill" style="@ProgressStyle((decimal)record.AverageHappiness / 100m)"></span></div>
+                        </div>
+                    </div>
+                    <div class="history-details">
+                        <span><small>Empleo activo</small><strong>@record.ActiveEmployment</strong></span>
+                        <span><small>Sin empleo</small><strong>@record.UnemployedWorkingAge</strong></span>
+                        <span><small>Necesidades cubiertas</small><strong>@record.FullySatisfiedCitizens / @record.Population</strong></span>
+                        <span><small>Servicios prestados</small><strong>@record.PublicServiceSlotsDelivered</strong></span>
+                        <span><small>Compras básicas</small><strong>@Money(record.MarketConsumptionSpending)</strong></span>
+                        <span><small>Impuestos</small><strong>@Money(record.TaxesCollected)</strong></span>
+                        <span><small>Tesoro común</small><strong>@Money(record.TreasuryBalance)</strong></span>
+                        <span><small>Presupuesto público</small><strong>@Money(record.PublicBudgetBalance)</strong></span>
+                    </div>
+                </article>
+            }
+        </div>
+        <p class="note">El historial conserva indicadores agregados por mes. No guarda nombres ni saldos individuales en esta serie; los datos detallados del último informe se muestran en sus paneles específicos.</p>
+    </section>
+}
+
+<section class="panel administration-panel">
+    <div class="panel-heading">
+        <div><p class="eyebrow">HERRAMIENTAS DE EXPERIMENTACIÓN</p><h2>Administrar mercado y servicios públicos</h2></div>
+        <span class="panel-label">PARÁMETROS DEL ESCENARIO</span>
+    </div>
+    <div class="administration-grid">
+        <form class="admin-form" @onsubmit="CreateOrganizationOffer" @onsubmit:preventDefault>
+            <h3>Crear organización y publicar oferta</h3>
+            <label>Nombre de la organización</label>
+            <input @bind="newOrganizationName" maxlength="80" />
+            <label>Tipo de organización</label>
+            <select @bind="newOrganizationType">
+                @foreach (var type in Enum.GetValues<OrganizationType>())
+                { <option value="@type">@OrganizationTypeLabel(type)</option> }
+            </select>
+            <label>Capital inicial</label>
+            <input type="number" min="0" step="0.01" @bind="newOrganizationCapital" />
+            <label>Bien o paquete mensual</label>
+            <select @bind="newGood">
+                @foreach (var good in Enum.GetValues<GoodType>())
+                { <option value="@good">@GoodTypeLabel(good)</option> }
+            </select>
+            <div class="admin-inline">
+                <div><label>Unidades a producir</label><input type="number" min="0.01" step="0.01" @bind="productionQuantity" /></div>
+                <div><label>Coste por unidad</label><input type="number" min="0.01" step="0.01" @bind="productionUnitCost" /></div>
+            </div>
+            <label>Precio de venta por unidad</label>
+            <input type="number" min="0.01" step="0.01" @bind="offerUnitPrice" />
+            <button class="button primary" type="submit">Crear, producir y publicar</button>
+        </form>
+        <form class="admin-form" @onsubmit="HireResident" @onsubmit:preventDefault>
+            <h3>Contratar a un residente</h3>
+            <label>Ciudadano adulto sin contrato activo</label>
+            <select @bind="selectedCitizenId">
+                <option value="@Guid.Empty">Selecciona un ciudadano</option>
+                @foreach (var citizen in Simulation.Population.Citizens
+                    .Where(item => item.Age >= 18 && !item.EmployerOrganizationId.HasValue)
+                    .OrderBy(item => item.Name))
+                {
+                    <option value="@citizen.Id">@citizen.Name · @citizen.Age años</option>
+                }
+            </select>
+            <label>Organización empleadora</label>
+            <select @bind="selectedEmployerId">
+                <option value="@Guid.Empty">Selecciona una organización</option>
+                @foreach (var organization in Simulation.Organizations.Organizations.OrderBy(item => item.Name))
+                {
+                    <option value="@organization.Id">@organization.Name · @OrganizationTypeLabel(organization.Type)</option>
+                }
+            </select>
+            <div class="admin-inline">
+                <div><label>Salario mensual</label><input type="number" min="0.01" step="0.01" @bind="newMonthlySalary" /></div>
+                <div><label>Horas semanales</label><input type="number" min="1" max="60" step="1" @bind="newWeeklyHours" /></div>
+            </div>
+            <button class="button primary" type="submit">Registrar contrato</button>
+            <p class="note">El contrato comienza en el siguiente periodo económico. La organización paga la nómina desde su caja; los impagos quedan registrados como atrasos.</p>
+        </form>
+        <div class="admin-form">
+            <h3>Contratos laborales activos</h3>
+            @if (!Simulation.LaborMarket.Contracts.Any(item => item.IsActive))
+            {
+                <p class="note">No hay contratos activos.</p>
+            }
+            else
+            {
+                @foreach (var contract in Simulation.LaborMarket.Contracts.Where(item => item.IsActive))
+                {
+                    var worker = Simulation.Population.FindCitizen(contract.CitizenId);
+                    var employer = Simulation.Organizations.FindById(contract.OrganizationId);
+                    <div class="organization-row contract-row">
+                        <div><strong>@(worker?.Name ?? "Residente no disponible")</strong><small>@(employer?.Name ?? "Organización no disponible")</small></div>
+                        <div><small>Salario</small><strong>@Money(contract.MonthlySalary)</strong></div>
+                        <div><small>Jornada</small><strong>@contract.WeeklyHours h/sem.</strong></div>
+                        <div><small>Atrasos</small><strong>@Money(contract.SalaryArrears)</strong></div>
+                        <button class="button subtle" type="button" @onclick="() => DismissResident(contract.CitizenId)">Terminar contrato</button>
+                    </div>
+                }
+            }
+        </div>
+        <div class="admin-form">
+            <h3>Configurar un servicio público</h3>
+            <label>Servicio</label>
+            <select @bind="selectedPublicService">
+                @foreach (var service in Enum.GetValues<PublicServiceType>().Where(item => item != PublicServiceType.Environment))
+                { <option value="@service">@PublicServiceLabel(service)</option> }
+            </select>
+            <label>Capacidad máxima por mes (residentes)</label>
+            <input type="number" min="0" step="1" @bind="serviceMonthlyCapacity" />
+            <label>Coste público por residente atendido</label>
+            <input type="number" min="0.01" step="0.01" @bind="serviceCostPerResident" />
+            <button class="button" type="button" @onclick="ConfigurePublicService">Guardar capacidad</button>
+            <div class="divider"></div>
+            <h3>Transferir fondos a servicios esenciales</h3>
+            <label>Importe desde el tesoro común</label>
+            <input type="number" min="0.01" step="0.01" @bind="publicBudgetTransfer" />
+            <button class="button" type="button" @onclick="TransferToPublicBudget">Transferir presupuesto</button>
+        </div>
+    </div>
+    @if (!string.IsNullOrWhiteSpace(administrationMessage))
+    { <p class="admin-message">@administrationMessage</p> }
+    <p class="note">Las cantidades y capacidades son parámetros experimentales. Una oferta representa una unidad de paquete mensual por residente; el inventario, el saldo del comprador y el presupuesto público limitan las operaciones.</p>
+</section>
+
+<V5Dashboard />
+
+@code {
+    private SimulationEngine Simulation => Session.Current;
+    private string saveMessage = "";
+    private string administrationMessage = "";
+    private string newOrganizationName = "Cooperativa alimentaria";
+    private OrganizationType newOrganizationType = OrganizationType.WorkerCooperative;
+    private decimal newOrganizationCapital = 10000m;
+    private GoodType newGood = GoodType.Food;
+    private decimal productionQuantity = 10m;
+    private decimal productionUnitCost = 10m;
+    private decimal offerUnitPrice = 100m;
+    private PublicServiceType selectedPublicService = PublicServiceType.Water;
+    private int serviceMonthlyCapacity = 10;
+    private decimal serviceCostPerResident = 100m;
+    private decimal publicBudgetTransfer = 500m;
+    private Guid selectedCitizenId;
+    private Guid selectedEmployerId;
+    private decimal newMonthlySalary = 8000m;
+    private int newWeeklyHours = 40;
+    private readonly CancellationTokenSource _clockCancellation = new();
+    private Task? _clockTask;
+
+    protected override void OnInitialized()
+    {
+        _clockTask = RunClockAsync(_clockCancellation.Token);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+            await DrawWorld();
+    }
+
+    private void Start() => Simulation.Start();
+    private void Pause() => Simulation.Pause();
+
+    private async Task AdvanceOneDay()
+    {
+        bool wasRunning = Simulation.IsRunning;
+        Simulation.Start();
+        Simulation.AdvanceDay();
+        if (!wasRunning)
+            Simulation.Pause();
+        await DrawWorld();
+        StateHasChanged();
+    }
+
+    private async Task RunClockAsync(CancellationToken cancellationToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken))
+            {
+                if (!Simulation.IsRunning)
+                    continue;
+
+                Simulation.AdvanceDay();
+                await InvokeAsync(async () =>
+                {
+                    StateHasChanged();
+                    await DrawWorld();
+                });
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Component disposal stops the simulation clock cleanly.
+        }
+    }
+
+    private async Task DrawWorld()
+    {
+        var districts = Simulation.Neighborhoods.Neighborhoods
+            .Select(n => new { name = n.Name, population = n.Population }).ToArray();
+        await JS.InvokeVoidAsync("asulCanvas.draw", "asul-world", districts);
+    }
+
+    private async Task Save()
+    {
+        try
+        {
+            await using var stream = new MemoryStream();
+            await Repository.SaveAsync(Simulation, stream);
+            string base64 = Convert.ToBase64String(stream.ToArray());
+            await JS.InvokeVoidAsync("asulStorage.downloadBase64", "ASUL-partida.json", base64);
+            saveMessage = "Partida descargada en formato JSON.";
+        }
+        catch (Exception exception)
+        {
+            saveMessage = $"No se pudo guardar: {exception.Message}";
+        }
+    }
+
+    private async Task LoadFromFile(InputFileChangeEventArgs args)
+    {
+        try
+        {
+            await using var stream = args.File.OpenReadStream(maxAllowedSize: 20 * 1024 * 1024);
+            SimulationEngine loaded = await Repository.LoadAsync(stream);
+            Session.Replace(loaded);
+            saveMessage = "Partida cargada correctamente. La simulación quedó pausada.";
+            await DrawWorld();
+            StateHasChanged();
+        }
+        catch (Exception exception)
+        {
+            saveMessage = $"No se pudo cargar la partida: {exception.Message}";
+        }
+    }
+
+    private void CreateOrganizationOffer()
+    {
+        if (string.IsNullOrWhiteSpace(newOrganizationName) || newOrganizationCapital < 0m ||
+            productionQuantity <= 0m || productionUnitCost <= 0m || offerUnitPrice <= 0m ||
+            !Enum.IsDefined(newOrganizationType) || !Enum.IsDefined(newGood))
+        {
+            administrationMessage = "Revisa el nombre, el capital, la cantidad y los precios: deben ser válidos.";
+            return;
+        }
+
+        decimal productionCost;
+        try { productionCost = checked(productionQuantity * productionUnitCost); }
+        catch (OverflowException)
+        { administrationMessage = "El coste de producción supera el límite numérico."; return; }
+
+        if (productionCost > newOrganizationCapital)
+        {
+            administrationMessage = "El capital inicial no alcanza para financiar esa producción.";
+            return;
+        }
+
+        try
+        {
+            var organization = new EconomicOrganization(
+                newOrganizationName, newOrganizationType, newOrganizationCapital);
+            if (!organization.TryProduce(newGood, productionQuantity, productionUnitCost))
+                throw new InvalidOperationException("La organización no pudo financiar la producción.");
+            int effectivePeriod = Simulation.Economy.LastProcessedPeriod + 1;
+            Simulation.Organizations.AddOrganization(organization);
+            Simulation.Marketplace.PublishOffer(
+                Simulation.Organizations, organization, newGood, offerUnitPrice, effectivePeriod);
+            administrationMessage = $"{organization.Name}: se produjeron {productionQuantity:0.##} unidades y se publicó la oferta desde el mes {effectivePeriod}.";
+        }
+        catch (Exception exception)
+        {
+            administrationMessage = $"No se pudo registrar la organización: {exception.Message}";
+        }
+    }
+
+    private void HireResident()
+    {
+        if (selectedCitizenId == Guid.Empty || selectedEmployerId == Guid.Empty ||
+            newMonthlySalary <= 0m || newWeeklyHours is < 1 or > 60)
+        {
+            administrationMessage = "Selecciona un ciudadano y una organización; revisa el salario y la jornada semanal.";
+            return;
+        }
+
+        try
+        {
+            int startPeriod = checked(Simulation.Economy.LastProcessedPeriod + 1);
+            EmploymentContract contract = Simulation.LaborMarket.Hire(
+                Simulation.Population,
+                Simulation.Organizations,
+                selectedCitizenId,
+                selectedEmployerId,
+                newMonthlySalary,
+                newWeeklyHours,
+                startPeriod);
+            administrationMessage = $"Contrato registrado. Comienza en el mes {contract.StartPeriod}; el pago dependerá de la caja de la organización.";
+            selectedCitizenId = Guid.Empty;
+        }
+        catch (Exception exception)
+        {
+            administrationMessage = $"No se pudo contratar al residente: {exception.Message}";
+        }
+    }
+
+    private void DismissResident(Guid citizenId)
+    {
+        try
+        {
+            Citizen? citizen = Simulation.Population.FindCitizen(citizenId);
+            if (citizen is null || !Simulation.LaborMarket.Dismiss(
+                citizen, checked(Simulation.Economy.LastProcessedPeriod + 1)))
+            {
+                administrationMessage = "No se encontró un contrato laboral activo para ese residente.";
+                return;
+            }
+            administrationMessage = $"El contrato de {citizen.Name} terminó. Los salarios pendientes, si existen, se conservan como deuda.";
+        }
+        catch (Exception exception)
+        {
+            administrationMessage = $"No se pudo terminar el contrato: {exception.Message}";
+        }
+    }
+
+    private void ConfigurePublicService()
+    {
+        try
+        {
+            Simulation.PublicServices.ConfigureCapacity(
+                selectedPublicService, serviceMonthlyCapacity, serviceCostPerResident);
+            administrationMessage = $"Capacidad de {PublicServiceLabel(selectedPublicService)} actualizada para el siguiente ciclo mensual.";
+        }
+        catch (Exception exception)
+        {
+            administrationMessage = $"No se pudo configurar el servicio: {exception.Message}";
+        }
+    }
+
+    private void TransferToPublicBudget()
+    {
+        try
+        {
+            bool transferred = Simulation.Economy.TransferToPublicBudget(
+                Simulation.PublicBudget, publicBudgetTransfer);
+            administrationMessage = transferred
+                ? $"Se transfirieron {Money(publicBudgetTransfer)} al presupuesto público."
+                : "El tesoro común no dispone de fondos suficientes para esa transferencia.";
+        }
+        catch (Exception exception)
+        {
+            administrationMessage = $"No se pudo transferir el presupuesto: {exception.Message}";
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _clockCancellation.CancelAsync();
+        if (_clockTask is not null)
+        {
+            try { await _clockTask; }
+            catch (OperationCanceledException) { }
+        }
+        _clockCancellation.Dispose();
+        Simulation.Pause();
+    }
+
+    private static string Money(decimal value) => value.ToString("C0", CultureInfo.GetCultureInfo("es-MX"));
+    private static string ProgressStyle(decimal value) => $"width: {Math.Clamp(value, 0m, 1m) * 100m:0.0}%;";
+
+    private static string PublicServiceLabel(ASUL.Core.Economy.PublicServiceType type) => type switch
+    {
+        ASUL.Core.Economy.PublicServiceType.Water => "Agua",
+        ASUL.Core.Economy.PublicServiceType.Energy => "Energía",
+        ASUL.Core.Economy.PublicServiceType.PublicTransport => "Transporte público",
+        ASUL.Core.Economy.PublicServiceType.BasicHealthcare => "Salud básica",
+        ASUL.Core.Economy.PublicServiceType.SocialHousing => "Vivienda social",
+        ASUL.Core.Economy.PublicServiceType.Education => "Educación",
+        ASUL.Core.Economy.PublicServiceType.Childcare => "Cuidados infantiles",
+        ASUL.Core.Economy.PublicServiceType.Environment => "Medio ambiente",
+        _ => "Servicio no clasificado"
+    };
+
+    private static string GoodTypeLabel(ASUL.Core.Economy.GoodType type) => type switch
+    {
+        ASUL.Core.Economy.GoodType.Food => "Alimentación · paquete mensual",
+        ASUL.Core.Economy.GoodType.PotableWaterPackage => "Agua · paquete mensual",
+        ASUL.Core.Economy.GoodType.HousingServicePackage => "Vivienda · paquete mensual",
+        ASUL.Core.Economy.GoodType.Energy => "Energía · paquete mensual",
+        ASUL.Core.Economy.GoodType.HealthcareServicePackage => "Salud · paquete mensual",
+        ASUL.Core.Economy.GoodType.EducationServicePackage => "Educación · paquete mensual",
+        ASUL.Core.Economy.GoodType.PublicTransportServicePackage => "Transporte · paquete mensual",
+        ASUL.Core.Economy.GoodType.Clothing => "Vestimenta",
+        ASUL.Core.Economy.GoodType.HouseholdGoods => "Bienes domésticos",
+        ASUL.Core.Economy.GoodType.ConstructionMaterials => "Materiales de construcción",
+        ASUL.Core.Economy.GoodType.AgriculturalProduce => "Productos agrícolas",
+        ASUL.Core.Economy.GoodType.Tools => "Herramientas",
+        ASUL.Core.Economy.GoodType.MedicalSupplies => "Suministros médicos",
+        _ => "Producto no clasificado"
+    };
+
+    private static string OrganizationTypeLabel(ASUL.Core.Economy.OrganizationType type) => type switch
+    {
+        ASUL.Core.Economy.OrganizationType.PrivateCompany => "Empresa privada",
+        ASUL.Core.Economy.OrganizationType.WorkerCooperative => "Cooperativa de trabajadores",
+        ASUL.Core.Economy.OrganizationType.PublicEnterprise => "Empresa pública",
+        _ => "Organización no clasificada"
+    };
+}

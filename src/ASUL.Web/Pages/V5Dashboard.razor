@@ -1,0 +1,1851 @@
+@using System.Globalization
+@using ASUL.Core.Households
+@using ASUL.Core.Population
+@using ASUL.Core.Society
+@using ASUL.Core.Democracy
+@using ASUL.Core.Accountability
+@using ASUL.Core.CivicWork
+@using ASUL.Core.Environment
+@using ASUL.Core.Competition
+@using ASUL.Core.Justice
+@inject SimulationSession Session
+
+<section class="panel v5-panel">
+    <div class="panel-heading">
+        <div><p class="eyebrow">ASUL v5 · INSTITUCIONES Y VIDA COTIDIANA</p><h2>Organización comunitaria e instituciones</h2></div>
+        <span class="panel-label">REGLAS EXPLÍCITAS Y REGISTROS</span>
+    </div>
+
+    <div class="v5-metrics">
+        <article><span>Hogares</span><strong>@Simulation.Households.TotalHouseholds</strong><small>@Simulation.Households.AssignedResidents residentes agrupados</small></article>
+        <article><span>Vivienda comunitaria</span><strong>@Simulation.Housing.OccupiedPlaces / @Simulation.Housing.TotalCapacity</strong><small>Plazas ocupadas y capacidad registrada</small></article>
+        <article><span>Mandatos vigentes</span><strong>@Simulation.Democracy.Mandates.Count(m => m.IsActiveAt(CurrentMonth))</strong><small>Representación y Congreso</small></article>
+        <article><span>Consejo Ejecutivo</span><strong>@Simulation.Democracy.ExecutiveCouncil.Count(m => m.EndMonth > CurrentMonth)</strong><small>Integrantes con mandato activo</small></article>
+        <article><span>Contraloría ciudadana</span><strong>@Simulation.Democracy.Comptrollership.Count(m => m.EndMonth > CurrentMonth)</strong><small>Integrantes sorteados</small></article>
+        <article><span>Expedientes judiciales</span><strong>@Simulation.FormalJustice.Proceedings.Count(p => p.Status != FormalProceedingStatus.Closed)</strong><small>@Simulation.FormalJustice.ProtectiveMeasures.Count(m => m.Active) medidas de protección activas</small></article>
+        <article><span>Recursos registrados</span><strong>@Simulation.Environment.Resources.Count</strong><small>@Simulation.Environment.Extractions.Count extracciones autorizadas</small></article>
+        <article><span>Bitácora pública</span><strong>@Simulation.Accountability.AuditLog.Count</strong><small>Entradas encadenadas criptográficamente</small></article>
+    </div>
+
+    <div class="v5-grid">
+        <form class="admin-form" @onsubmit="CreateHousehold" @onsubmit:preventDefault>
+            <h3>Crear un hogar</h3>
+            <label>Nombre del hogar</label>
+            <input @bind="householdName" maxlength="80" />
+            <label>Primer residente</label>
+            <select @bind="householdResidentId">
+                <option value="@Guid.Empty">Selecciona una persona</option>
+                @foreach (var citizen in Simulation.Population.Citizens.Where(c => Simulation.Households.FindHouseholdForResident(c.Id) is null).OrderBy(c => c.Name))
+                { <option value="@citizen.Id">@citizen.Name · @citizen.Age años</option> }
+            </select>
+            <label>Vivienda (opcional)</label>
+            <select @bind="dwellingId">
+                <option value="@Guid.Empty">Sin asignar todavía</option>
+                @foreach (var dwelling in Simulation.Housing.Dwellings.Where(d => d.HasSpace))
+                { <option value="@dwelling.Id">@dwelling.Name · @dwelling.Capacity - @dwelling.Occupancy libres</option> }
+            </select>
+            <button class="button primary" type="submit">Crear hogar</button>
+            <p class="note">La pertenencia es voluntaria y no supone parentesco. Un hogar puede compartir vivienda con otros mientras exista capacidad.</p>
+        </form>
+
+        <form class="admin-form" @onsubmit="AddHouseholdResident" @onsubmit:preventDefault>
+            <h3>Agregar residente a un hogar</h3>
+            <label>Hogar</label>
+            <select @bind="selectedHouseholdId">
+                <option value="@Guid.Empty">Selecciona un hogar</option>
+                @foreach (var household in Simulation.Households.Households)
+                { <option value="@household.Id">@household.Name · @household.MemberCount integrantes</option> }
+            </select>
+            <label>Residente sin hogar asignado</label>
+            <select @bind="residentToAddId">
+                <option value="@Guid.Empty">Selecciona una persona</option>
+                @foreach (var citizen in Simulation.Population.Citizens.Where(c => Simulation.Households.FindHouseholdForResident(c.Id) is null).OrderBy(c => c.Name))
+                { <option value="@citizen.Id">@citizen.Name</option> }
+            </select>
+            <button class="button" type="submit">Integrar al hogar</button>
+        </form>
+
+        <div class="admin-form">
+            <h3>Hogares y vivienda</h3>
+            @if (Simulation.Households.Households.Count == 0)
+            { <p class="note">Todavía no se han formado hogares; no se inventan vínculos familiares.</p> }
+            @foreach (var household in Simulation.Households.Households)
+            {
+                var home = Simulation.Housing.FindDwellingForHousehold(household.Id);
+                <div class="v5-record">
+                    <strong>@household.Name</strong>
+                    <small>@string.Join(", ", household.Members.Select(id => Simulation.Population.FindCitizen(id)?.Name ?? "Residente"))</small>
+                    <small>@(home?.Name ?? "Sin vivienda asignada")</small>
+                </div>
+            }
+            <div class="divider"></div>
+            <h3>Viviendas registradas</h3>
+            @foreach (var home in Simulation.Housing.Dwellings.Take(9))
+            {
+                <div class="v5-line"><span>@home.Name</span><strong>@home.Occupancy / @home.Capacity</strong></div>
+            }
+        </div>
+
+        <form class="admin-form" @onsubmit="UpdateCivicProfile" @onsubmit:preventDefault>
+            <h3>Perfil para exenciones comunitarias</h3>
+            <label>Residente</label>
+            <select @bind="profileCitizenId">
+                <option value="@Guid.Empty">Selecciona una persona</option>
+                @foreach (var citizen in Simulation.Population.Citizens.OrderBy(c => c.Name))
+                { <option value="@citizen.Id">@citizen.Name · @citizen.Age años</option> }
+            </select>
+            <label class="v5-check"><input type="checkbox" @bind="isStudent" /> Estudia</label>
+            <label class="v5-check"><input type="checkbox" @bind="hasCareResponsibilities" /> Tiene responsabilidades de cuidado</label>
+            <label class="v5-check"><input type="checkbox" @bind="hasDisability" /> Tiene discapacidad</label>
+            <label class="v5-check"><input type="checkbox" @bind="isIll" /> Está enfermo/a</label>
+            <button class="button" type="submit">Guardar perfil</button>
+        </form>
+
+        <form class="admin-form" @onsubmit="EnrollCommunityWork" @onsubmit:preventDefault>
+            <h3>Servicio comunitario</h3>
+            <label>Residente sin empleo remunerado</label>
+            <select @bind="communityCitizenId">
+                <option value="@Guid.Empty">Selecciona una persona</option>
+                @foreach (var citizen in Simulation.Population.Citizens.Where(c => c.Age >= 18 && !c.EmployerOrganizationId.HasValue).OrderBy(c => c.Name))
+                { <option value="@citizen.Id">@citizen.Name</option> }
+            </select>
+            <label>Tarea elegida</label>
+            <input @bind="communityTaskName" maxlength="80" />
+            <label>Área</label>
+            <select @bind="communityTaskType">
+                @foreach (var task in Enum.GetValues<CommunityTaskType>())
+                { <option value="@task">@task</option> }
+            </select>
+            <label>Horas por semana (10 a 20)</label>
+            <input type="number" min="10" max="20" @bind="communityWeeklyHours" />
+            <button class="button" type="submit">Registrar participación</button>
+            <p class="note">Las exenciones se aplican a estudiantes, personas cuidadoras, enfermas o con discapacidad. El ingreso básico, vivienda, salud y educación no dependen de esta participación.</p>
+        </form>
+
+        <div class="admin-form">
+            <h3>Participación comunitaria registrada</h3>
+            @if (Simulation.CommunityWork.Participants.Count == 0)
+            { <p class="note">No hay participantes registrados.</p> }
+            @foreach (var participant in Simulation.CommunityWork.Participants)
+            {
+                <div class="v5-record">
+                    <strong>@(Simulation.Population.FindCitizen(participant.CitizenId)?.Name ?? "Residente")</strong>
+                    <small>@participant.ChosenTask · @participant.WeeklyHours h/semana</small>
+                    <button class="button subtle" type="button" @onclick="() => RemoveCommunityParticipant(participant.CitizenId)">Retirar participación</button>
+                </div>
+            }
+        </div>
+    </div>
+
+    <div class="v5-grid">
+        <form class="admin-form" @onsubmit="RegisterResource" @onsubmit:preventDefault>
+            <h3>Registrar reserva natural</h3>
+            <label>Recurso</label>
+            <input @bind="resourceName" maxlength="60" />
+            <label>Reserva inicial (unidades abstractas)</label>
+            <input type="number" min="0.01" step="0.01" @bind="resourceInitialQuantity" />
+            <button class="button" type="submit">Registrar recurso</button>
+            <p class="note">La reserva es un parámetro experimental. No representa una medición geológica real.</p>
+        </form>
+
+        <form class="admin-form" @onsubmit="SubmitExtraction" @onsubmit:preventDefault>
+            <h3>Proponer extracción</h3>
+            <label>Recurso</label>
+            <select @bind="selectedResourceName">
+                <option value="">Selecciona un recurso</option>
+                @foreach (var resource in Simulation.Environment.Resources)
+                { <option value="@resource.ResourceName">@resource.ResourceName · @resource.RemainingQuantity disponibles</option> }
+            </select>
+            <label>Cantidad solicitada</label>
+            <input type="number" min="0.01" step="0.01" @bind="extractionAmount" />
+            <label>Finalidad</label>
+            <input @bind="extractionPurpose" maxlength="120" />
+            <button class="button" type="submit">Enviar a las asambleas de todos los barrios</button>
+        </form>
+
+        <form class="admin-form" @onsubmit="RecordExtractionVote" @onsubmit:preventDefault>
+            <h3>Registrar voto comunitario informado</h3>
+            <label>Propuesta</label>
+            <select @bind="selectedExtractionProposalId">
+                <option value="@Guid.Empty">Selecciona una propuesta</option>
+                @foreach (var proposal in Simulation.Environment.Proposals.Where(p => p.Status == ExtractionProposalStatus.PendingCommunityDecision))
+                { <option value="@proposal.Id">@proposal.ResourceName · @proposal.Status</option> }
+            </select>
+            <label>Barrio que vota</label>
+            <select @bind="voteNeighborhoodId">
+                <option value="@Guid.Empty">Selecciona un barrio</option>
+                @foreach (var neighborhood in Simulation.Neighborhoods.Neighborhoods)
+                { <option value="@neighborhood.Id">@neighborhood.Name</option> }
+            </select>
+            <div class="admin-inline">
+                <div><label>Sí</label><input type="number" min="0" @bind="consentYes" /></div>
+                <div><label>No</label><input type="number" min="0" @bind="consentNo" /></div>
+            </div>
+            <label>Abstenciones</label>
+            <input type="number" min="0" @bind="consentAbstentions" />
+            <label>Versión del estudio divulgado</label>
+            <input @bind="disclosureVersion" maxlength="60" />
+            <label class="v5-check"><input type="checkbox" @bind="informedConsentConfirmed" /> Se presentó información de impactos y alternativas</label>
+            <button class="button" type="submit">Guardar voto</button>
+        </form>
+
+        <div class="admin-form">
+            <h3>Estado de las propuestas</h3>
+            @if (Simulation.Environment.Proposals.Count == 0)
+            { <p class="note">No hay propuestas de extracción.</p> }
+            @foreach (var proposal in Simulation.Environment.Proposals)
+            {
+                <div class="v5-record">
+                    <strong>@proposal.ResourceName · @proposal.Amount</strong>
+                    <small>@proposal.Purpose</small>
+                    <small>@proposal.Status · @proposal.Votes.Count / @proposal.AffectedNeighborhoodIds.Count barrios</small>
+                    @if (proposal.Status == ExtractionProposalStatus.Approved)
+                    { <button class="button primary" type="button" @onclick="() => ExecuteExtraction(proposal.Id)">Ejecutar extracción aprobada</button> }
+                </div>
+            }
+        </div>
+    </div>
+
+    <div class="v5-grid">
+        <form class="admin-form" @onsubmit="OpenNeighborhoodElection" @onsubmit:preventDefault>
+            <h3>Convocar elección de representante vecinal</h3>
+            <label>Barrio</label>
+            <select @bind="electionNeighborhoodId">
+                <option value="@Guid.Empty">Selecciona un barrio</option>
+                @foreach (var neighborhood in Simulation.Neighborhoods.Neighborhoods)
+                { <option value="@neighborhood.Id">@neighborhood.Name</option> }
+            </select>
+            <label>Primera candidatura</label>
+            <select @bind="candidateOneId">
+                <option value="@Guid.Empty">Selecciona una persona</option>
+                @foreach (var citizen in SelectedElectionNeighborhood?.Citizens ?? Enumerable.Empty<Citizen>())
+                { <option value="@citizen.Id">@citizen.Name</option> }
+            </select>
+            <label>Segunda candidatura (opcional)</label>
+            <select @bind="candidateTwoId">
+                <option value="@Guid.Empty">Sin segunda candidatura</option>
+                @foreach (var citizen in SelectedElectionNeighborhood?.Citizens ?? Enumerable.Empty<Citizen>())
+                { <option value="@citizen.Id">@citizen.Name</option> }
+            </select>
+            <label class="v5-check"><input type="checkbox" @bind="reElectionAuthorized" /> La asamblea autoriza la reelección de una persona que ya ocupó el cargo</label>
+            <button class="button" type="submit">Abrir elección</button>
+        </form>
+
+        <form class="admin-form" @onsubmit="CastElectionBallot" @onsubmit:preventDefault>
+            <h3>Emitir voto individual</h3>
+            <label>Elección abierta</label>
+            <select @bind="electionSessionId">
+                <option value="@Guid.Empty">Selecciona una elección</option>
+                @foreach (var election in Simulation.Democracy.ElectionSessions.Where(e => !e.IsClosed))
+                { <option value="@election.Id">@NeighborhoodName(election.NeighborhoodId) · @election.Ballots.Count / @election.EligibleVoterIds.Count votos</option> }
+            </select>
+            <label>Persona que vota</label>
+            <select @bind="electionVoterId">
+                <option value="@Guid.Empty">Selecciona un votante</option>
+                @foreach (var citizen in SelectedElectionSessionNeighborhood?.Citizens ?? Enumerable.Empty<Citizen>())
+                { <option value="@citizen.Id">@citizen.Name</option> }
+            </select>
+            <label>Candidatura</label>
+            <select @bind="electionVoteCandidateId">
+                <option value="@Guid.Empty">Abstención</option>
+                @foreach (var candidateId in SelectedElectionSession?.CandidateIds ?? Array.Empty<Guid>())
+                { <option value="@candidateId">@CitizenName(candidateId)</option> }
+            </select>
+            <button class="button" type="submit">Registrar voto</button>
+            <div class="divider"></div>
+            <label>Salario mensual de representante</label>
+            <input type="number" min="0" step="0.01" @bind="representativeSalary" />
+            <label>Sueldo público más bajo</label>
+            <input type="number" min="0.01" step="0.01" @bind="lowestPublicWage" />
+            <button class="button primary" type="button" @onclick="CloseElection">Cerrar elección y proclamar resultado</button>
+        </form>
+
+        <div class="admin-form">
+            <h3>Representación e instituciones</h3>
+            @foreach (var mandate in Simulation.Democracy.Mandates.Where(m => m.IsActiveAt(CurrentMonth)))
+            {
+                <div class="v5-line"><span>@mandate.Office · @CitizenName(mandate.CitizenId)</span><strong>hasta mes @mandate.EndMonth</strong></div>
+            }
+            @if (Simulation.Democracy.Mandates.Count == 0)
+            { <p class="note">Todavía no hay mandatos elegidos.</p> }
+            <div class="divider"></div>
+            <h3>Consejo Ejecutivo</h3>
+            @foreach (var member in Simulation.Democracy.ExecutiveCouncil.Where(m => m.EndMonth > CurrentMonth))
+            { <div class="v5-line"><span>@CitizenName(member.CitizenId)</span><strong>hasta mes @member.EndMonth</strong></div> }
+            <div class="divider"></div>
+            <h3>Contraloría ciudadana</h3>
+            @foreach (var member in Simulation.Democracy.Comptrollership.Where(m => m.EndMonth > CurrentMonth))
+            { <div class="v5-line"><span>@CitizenName(member.CitizenId)</span><strong>hasta mes @member.EndMonth</strong></div> }
+        </div>
+    </div>
+
+    <div class="v5-grid">
+        <div class="admin-form">
+            <h3>Elección del Congreso</h3>
+            <label>Representante que vota</label><select @bind="congressVoterId"><option value="@Guid.Empty">Selecciona</option>
+                @foreach (var rep in Simulation.Democracy.Mandates.Where(m => m.Office == "Representante vecinal" && m.IsActiveAt(CurrentMonth)))
+                { <option value="@rep.CitizenId">@CitizenName(rep.CitizenId) · @rep.Constituency[..8]</option> }
+            </select>
+            <label>Candidatura a integrar el Congreso</label><select @bind="congressCandidateId"><option value="@Guid.Empty">Abstención</option>
+                @foreach (var rep in Simulation.Democracy.Mandates.Where(m => m.Office == "Representante vecinal" && m.IsActiveAt(CurrentMonth)))
+                { <option value="@rep.CitizenId">@CitizenName(rep.CitizenId)</option> }
+            </select>
+            <button class="button" type="button" @onclick="RecordCongressBallot">Registrar voto de representante</button>
+            <div class="v5-line"><span>Votos de Congreso capturados</span><strong>@congressBallots.Count</strong></div>
+            <label class="v5-check"><input type="checkbox" @bind="congressReelectionApproved" /> La comunidad autorizó la reelección</label>
+            <button class="button primary" type="button" @onclick="CompleteCongressElection">Conformar Congreso (mandato de 24 meses)</button>
+            <p class="note">El documento no fija número de escaños ni fórmula exacta. El modelo usa votación de representantes y considera electas las candidaturas con al menos un voto, con duración de dos años.</p>
+        </div>
+
+        <div class="admin-form">
+            <h3>Elección del Consejo Ejecutivo</h3>
+            <p class="note">El Congreso elige cinco residentes elegibles; las candidaturas no tienen que ser congresistas. No pueden conservar otro cargo público activo al asumir.</p>
+            <label>Congresista que vota</label><select @bind="executiveVoterId"><option value="@Guid.Empty">Selecciona</option>
+                @foreach (var rep in Simulation.Democracy.ActiveCongressMembers(CurrentMonth))
+                { <option value="@rep.CitizenId">@CitizenName(rep.CitizenId)</option> }
+            </select>
+            <label>Selecciona cinco residentes distintos (o deja los cinco en abstención)</label>
+            <div class="admin-inline">
+                <select @bind="executiveCandidateOneId"><option value="@Guid.Empty">1. Abstención</option>@foreach (var candidate in EligibleExecutiveCandidates) { <option value="@candidate.Id">@candidate.Name</option> }</select>
+                <select @bind="executiveCandidateTwoId"><option value="@Guid.Empty">2. Abstención</option>@foreach (var candidate in EligibleExecutiveCandidates) { <option value="@candidate.Id">@candidate.Name</option> }</select>
+                <select @bind="executiveCandidateThreeId"><option value="@Guid.Empty">3. Abstención</option>@foreach (var candidate in EligibleExecutiveCandidates) { <option value="@candidate.Id">@candidate.Name</option> }</select>
+                <select @bind="executiveCandidateFourId"><option value="@Guid.Empty">4. Abstención</option>@foreach (var candidate in EligibleExecutiveCandidates) { <option value="@candidate.Id">@candidate.Name</option> }</select>
+                <select @bind="executiveCandidateFiveId"><option value="@Guid.Empty">5. Abstención</option>@foreach (var candidate in EligibleExecutiveCandidates) { <option value="@candidate.Id">@candidate.Name</option> }</select>
+            </div>
+            <button class="button" type="button" @onclick="RecordExecutiveBallot">Registrar papeleta del Congreso</button>
+            <div class="v5-line"><span>Votos capturados</span><strong>@executiveBallots.Count</strong></div>
+            <button class="button primary" type="button" @onclick="CompleteExecutiveElection">Elegir cinco integrantes por 24 meses</button>
+        </div>
+
+        <div class="admin-form">
+            <h3>Contraloría ciudadana</h3>
+            <p class="note">Marca a las personas residentes que se ofrecieron voluntariamente y no ocupan otro cargo público. No se sortea a personas que ya integraron la Contraloría.</p>
+            @foreach (var citizen in Simulation.Population.Citizens.Where(c => !Simulation.Accountability.Officials.Any(o => o.CitizenId == c.Id && o.Status == OfficialStatus.Active) && !Simulation.Democracy.Comptrollership.Any(m => m.CitizenId == c.Id)))
+            {
+                <label class="v5-check"><input type="checkbox" checked="@comptrollerVolunteerIds.Contains(citizen.Id)" @onchange="e => ToggleComptrollerVolunteer(citizen.Id, e.Value is bool selected && selected)" /> @citizen.Name</label>
+            }
+            <button class="button" type="button" @onclick="DrawComptrollership">Sortear siete lugares y escalonar mandatos</button>
+        </div>
+    </div>
+
+    <div class="v5-grid">
+        <form class="admin-form" @onsubmit="SubmitBill" @onsubmit:preventDefault>
+            <h3>Presentar iniciativa legislativa</h3>
+            <label>Título</label>
+            <input @bind="billTitle" maxlength="120" />
+            <label>Descripción</label>
+            <textarea @bind="billDescription" rows="3"></textarea>
+            <button class="button" type="submit">Registrar iniciativa</button>
+        </form>
+
+        <form class="admin-form" @onsubmit="VoteBillInCongress" @onsubmit:preventDefault>
+            <h3>Registrar votación del Congreso</h3>
+            <label>Iniciativa</label>
+            <select @bind="selectedBillId">
+                <option value="@Guid.Empty">Selecciona una iniciativa</option>
+                @foreach (var bill in Simulation.Democracy.Bills.Where(b => b.Status == BillStatus.Draft))
+                { <option value="@bill.Id">@bill.Title</option> }
+            </select>
+            <div class="admin-inline">
+                <div><label>A favor</label><input type="number" min="0" @bind="billYes" /></div>
+                <div><label>En contra</label><input type="number" min="0" @bind="billNo" /></div>
+            </div>
+            <label>Abstenciones</label>
+            <input type="number" min="0" @bind="billAbstentions" />
+            <button class="button" type="submit">Guardar resultado</button>
+        </form>
+
+        <form class="admin-form" @onsubmit="VoteBillInNeighborhood" @onsubmit:preventDefault>
+            <h3>Revisión de ley en una asamblea</h3>
+            <label>Iniciativa aprobada por el Congreso</label>
+            <select @bind="selectedBillId">
+                <option value="@Guid.Empty">Selecciona una iniciativa</option>
+                @foreach (var bill in Simulation.Democracy.Bills.Where(b => b.Status == BillStatus.PassedCongress))
+                { <option value="@bill.Id">@bill.Title · @bill.AssemblyVotes.Count / @Simulation.Neighborhoods.TotalNeighborhoods barrios</option> }
+            </select>
+            <label>Barrio</label>
+            <select @bind="billNeighborhoodId">
+                <option value="@Guid.Empty">Selecciona un barrio</option>
+                @foreach (var neighborhood in Simulation.Neighborhoods.Neighborhoods)
+                { <option value="@neighborhood.Id">@neighborhood.Name</option> }
+            </select>
+            <div class="admin-inline">
+                <div><label>A favor</label><input type="number" min="0" @bind="assemblyYes" /></div>
+                <div><label>En contra</label><input type="number" min="0" @bind="assemblyNo" /></div>
+            </div>
+            <label>Abstenciones</label>
+            <input type="number" min="0" @bind="assemblyAbstentions" />
+            <button class="button" type="submit">Registrar voto del barrio</button>
+        </form>
+
+        <div class="admin-form">
+            <h3>Iniciativas y estado</h3>
+            @foreach (var bill in Simulation.Democracy.Bills)
+            {
+                <div class="v5-record">
+                    <strong>@bill.Title</strong>
+                    <small>@bill.Status · @bill.AssemblyVotes.Count / @bill.RequiredNeighborhoodCount barrios</small>
+                    @if (bill.Status == BillStatus.SuspendedForConsultation)
+                    {
+                        <div class="admin-inline">
+                            <div><label>Consulta a favor</label><input type="number" min="0" @bind="consultationYes" /></div>
+                            <div><label>Consulta en contra</label><input type="number" min="0" @bind="consultationNo" /></div>
+                        </div>
+                        <button class="button" type="button" @onclick="() => RecordConsultation(bill.Id)">Resolver consulta ciudadana</button>
+                    }
+                </div>
+            }
+            @if (Simulation.Democracy.Bills.Count == 0)
+            { <p class="note">No se han presentado iniciativas.</p> }
+        </div>
+    </div>
+
+    <div class="v5-grid">
+        <form class="admin-form" @onsubmit="RegisterPublicOfficial" @onsubmit:preventDefault>
+            <h3>Registrar funcionario para rendición de cuentas</h3>
+            <label>Residente</label>
+            <select @bind="officialCitizenId">
+                <option value="@Guid.Empty">Selecciona una persona</option>
+                @foreach (var citizen in Simulation.Population.Citizens.OrderBy(c => c.Name))
+                { <option value="@citizen.Id">@citizen.Name</option> }
+            </select>
+            <label>Cargo público</label>
+            <input @bind="officialOffice" maxlength="80" />
+            <div class="admin-inline">
+                <div><label>Sueldo mensual</label><input type="number" min="0" step="0.01" @bind="officialSalary" /></div>
+                <div><label>Menor sueldo público</label><input type="number" min="0.01" step="0.01" @bind="lowestPublicWage" /></div>
+            </div>
+            <label>Duración del cargo (meses)</label>
+            <input type="number" min="1" @bind="officialTermMonths" />
+            <button class="button" type="submit">Registrar cargo y bitácora</button>
+        </form>
+
+        <form class="admin-form" @onsubmit="PublishAssets" @onsubmit:preventDefault>
+            <h3>Publicar declaración patrimonial</h3>
+            <label>Funcionario</label>
+            <select @bind="assetCitizenId">
+                <option value="@Guid.Empty">Selecciona un funcionario</option>
+                @foreach (var official in Simulation.Accountability.Officials)
+                { <option value="@official.CitizenId">@CitizenName(official.CitizenId) · @official.Office</option> }
+            </select>
+            <label>Valor total del patrimonio</label>
+            <input type="number" min="0" step="0.01" @bind="assetTotal" />
+            <label>Resumen público de bienes y variaciones</label>
+            <textarea @bind="assetSummary" rows="3"></textarea>
+            <button class="button" type="submit">Publicar declaración</button>
+        </form>
+
+        <form class="admin-form" @onsubmit="PublishPublicContract" @onsubmit:preventDefault>
+            <h3>Publicar contrato público</h3>
+            <label>Institución compradora</label>
+            <input @bind="contractBuyer" maxlength="80" />
+            <label>Proveedor</label>
+            <input @bind="contractSupplier" maxlength="80" />
+            <label>Objeto del contrato</label>
+            <input @bind="contractPurpose" maxlength="120" />
+            <label>Importe</label>
+            <input type="number" min="0.01" step="0.01" @bind="contractAmount" />
+            <label>Referencia pública (URL, expediente o folio)</label>
+            <input @bind="contractReference" maxlength="120" />
+            <button class="button" type="submit">Publicar contrato</button>
+        </form>
+
+        <div class="admin-form">
+            <h3>Integridad y auditoría</h3>
+            <div class="v5-line"><span>Funcionarios registrados</span><strong>@Simulation.Accountability.Officials.Count</strong></div>
+            <div class="v5-line"><span>Declaraciones patrimoniales</span><strong>@Simulation.Accountability.AssetDeclarations.Count</strong></div>
+            <div class="v5-line"><span>Contratos públicos publicados</span><strong>@Simulation.Accountability.Contracts.Count</strong></div>
+            <div class="v5-line"><span>Investigaciones abiertas</span><strong>@Simulation.Accountability.Findings.Count(f => f.Status == AuditFindingStatus.Open)</strong></div>
+            <div class="v5-line"><span>Auditorías externas</span><strong>@Simulation.Accountability.ExternalAudits.Count</strong></div>
+            <p class="note">La bitácora usa una cadena hash SHA-256 para detectar modificaciones o eliminaciones de entradas al guardar y cargar. Esto no sustituye copias externas ni auditorías independientes.</p>
+            @foreach (var entry in Simulation.Accountability.AuditLog.TakeLast(4).Reverse())
+            { <div class="v5-record"><strong>#@entry.Sequence · @entry.Action</strong><small>@entry.Details</small><small>SHA-256: @entry.Hash[..Math.Min(12, entry.Hash.Length)]…</small></div> }
+            <label>Resolución motivada de investigación</label><input @bind="findingResolution" maxlength="180" />
+            @foreach (var finding in Simulation.Accountability.Findings.Where(f => f.Status == AuditFindingStatus.Open))
+            { <div class="v5-record"><strong>Investigación · @CitizenName(finding.SubjectCitizenId)</strong><small>@finding.Allegation · suspensión cautelar: @(finding.SubjectSuspended ? "sí" : "no")</small><button class="button" type="button" @onclick="() => ResolvePublicFinding(finding.Id, true)">Hechos acreditados: retirar y descalificar</button><button class="button subtle" type="button" @onclick="() => ResolvePublicFinding(finding.Id, false)">No acreditados: cerrar sin sanción</button></div> }
+        </div>
+    </div>
+
+    <div class="v5-grid">
+        <form class="admin-form" @onsubmit="AssignTwoAuditorReview" @onsubmit:preventDefault>
+            <h3>Auditoría con dos personas revisoras</h3>
+            <label>Persona o entidad auditada</label>
+            <select @bind="auditEntityId"><option value="@Guid.Empty">Selecciona funcionario</option>
+                @foreach (var official in Simulation.Accountability.Officials.Where(o => o.Status == OfficialStatus.Active))
+                { <option value="@official.CitizenId">@CitizenName(official.CitizenId) · @official.Office</option> }
+            </select>
+            <label>Tipo de expediente</label><input @bind="auditEntityType" maxlength="80" />
+            <label>Referencia sellada del expediente</label><input @bind="auditEntityReference" maxlength="120" />
+            <button class="button" type="submit">Sortear dos auditores técnicos</button>
+            <p class="note">Para participar, los perfiles deben registrarse con el cargo de auditor técnico. La herramienta conserva la referencia sellada desde el sorteo.</p>
+            @foreach (var assignment in Simulation.AuditWorkflow.Assignments.TakeLast(6).Reverse())
+            { <div class="v5-record"><strong>@assignment.EntityType · @assignment.Status</strong><small>Equipo: @string.Join(", ", assignment.AuditorIds.Select(CitizenName))</small><small>Expediente: @assignment.SealedRecordReference</small></div> }
+        </form>
+        <div class="admin-form">
+            <h3>Bitácora del trabajo auditor</h3>
+            <label>Auditor asignado</label><select @bind="selectedAuditAuditorId"><option value="@Guid.Empty">Selecciona</option>
+                @foreach (var auditor in Simulation.Accountability.Officials.Where(o => o.Status == OfficialStatus.Active && o.Office.Contains("auditor técnico", StringComparison.OrdinalIgnoreCase)))
+                { <option value="@auditor.CitizenId">@CitizenName(auditor.CitizenId)</option> }
+            </select>
+            <label>Auditoría</label><select @bind="selectedAuditAssignmentId"><option value="@Guid.Empty">Selecciona</option>
+                @foreach (var assignment in Simulation.AuditWorkflow.Assignments.Where(a => a.Status != AuditAssignmentStatus.Closed))
+                { <option value="@assignment.Id">@assignment.EntityType · @(assignment.Id.ToString("N")[..8])</option> }
+            </select>
+            <label>Acción de acceso</label><input @bind="auditAction" maxlength="100" />
+            <button class="button" type="button" @onclick="RecordAuditAccess">Registrar acceso</button>
+            <label>Sección modificada</label><input @bind="auditSection" maxlength="80" />
+            <label>Descripción del cambio</label><input @bind="auditChangeDescription" maxlength="160" />
+            <button class="button" type="button" @onclick="RecordAuditChange">Registrar cambio trazable</button>
+            <label>Huella del informe final</label><input @bind="auditReportHash" maxlength="160" />
+            <button class="button" type="button" @onclick="SignAuditReport">Firmar responsabilidad por informe completo</button>
+            <button class="button primary" type="button" @onclick="CloseAuditAssignment">Cerrar auditoría (requiere dos firmas)</button>
+        </div>
+        <form class="admin-form" @onsubmit="FileAnonymousIntegrityReport" @onsubmit:preventDefault>
+            <h3>Denuncia anónima</h3>
+            <label>Persona investigada</label><select @bind="anonymousSubjectId"><option value="@Guid.Empty">Selecciona funcionario</option>
+                @foreach (var official in Simulation.Accountability.Officials)
+                { <option value="@official.CitizenId">@CitizenName(official.CitizenId) · @official.Office</option> }
+            </select>
+            <label>Hechos denunciados</label><textarea @bind="anonymousAllegation" rows="2"></textarea>
+            <label>Elementos de prueba</label><textarea @bind="anonymousEvidence" rows="2"></textarea>
+            <button class="button" type="submit">Presentar denuncia sin registrar identidad</button>
+            <p class="note">El modelo no almacena identidad de la persona denunciante; conserva el asunto, los hechos y la evidencia aportada.</p>
+        </form>
+        <div class="admin-form">
+            <h3>Muestra externa aleatoria del 10%</h3>
+            <button class="button" type="button" @onclick="SelectExternalAuditSample">Sortear muestra externa</button>
+            <p class="note">Se requieren perfiles identificados como auditor externo de otra región; la región se declara en el cargo y debe verificarse fuera del simulador.</p>
+            <label>Muestra a resolver</label><select @bind="selectedExternalSampleId"><option value="@Guid.Empty">Selecciona</option>
+                @foreach (var sample in Simulation.AuditWorkflow.ExternalSamples.Where(s => !s.ReviewedMonth.HasValue))
+                { <option value="@sample.Id">@(sample.Id.ToString("N")[..8]) · @CitizenName(sample.ExternalAuditorId)</option> }
+            </select>
+            <label>Hallazgos de la revisión externa</label><textarea @bind="externalAuditFindings" rows="2"></textarea>
+            <label class="v5-check"><input type="checkbox" @bind="externalAuditDiscrepancy" /> Se detectó discrepancia</label>
+            <button class="button" type="button" @onclick="ResolveExternalAuditSample">Publicar revisión externa</button>
+            @foreach (var sample in Simulation.AuditWorkflow.ExternalSamples.TakeLast(5).Reverse())
+            { <div class="v5-record"><strong>Revisión · @(sample.Id.ToString("N")[..8])</strong><small>Auditor: @CitizenName(sample.ExternalAuditorId) · @((sample.ReviewedMonth.HasValue) ? "Revisada" : "Pendiente")</small></div> }
+        </div>
+    </div>
+
+    <div class="v5-grid">
+        <div class="admin-form">
+            <h3>Justicia formal</h3>
+            @if (Simulation.FormalJustice.Proceedings.Count == 0)
+            { <p class="note">No hay procesos judiciales registrados.</p> }
+            @foreach (var proceeding in Simulation.FormalJustice.Proceedings)
+            {
+                <div class="v5-record">
+                    <strong>@proceeding.Offense · @proceeding.Status</strong>
+                    <small>@proceeding.Summary</small>
+                    <small>Persona acusada: @CitizenName(proceeding.DefendantId) · Jurado: @proceeding.JurorIds.Count · Tribunal: @proceeding.JudgeIds.Count</small>
+                    @if (proceeding.Status is FormalProceedingStatus.Sentenced or FormalProceedingStatus.Acquitted)
+                    { <button class="button subtle" type="button" @onclick="() => FileAppeal(proceeding.Id)">Presentar apelación</button> }
+                </div>
+            }
+            <h3>Medidas de protección</h3>
+            @foreach (var measure in Simulation.FormalJustice.ProtectiveMeasures)
+            { <div class="v5-line"><span>@CitizenName(measure.ProtectedPersonId) · @((measure.Active) ? "Activa" : "Cerrada")</span><strong>desde mes @measure.IssuedMonth</strong></div> }
+            <p class="note">Los rangos de sanción no se inventan: antes de dictar sentencia, el sistema exige una escala con referencia a una ley aprobada. No existe pena de muerte.</p>
+        </div>
+
+        <div class="admin-form">
+            <h3>Competencia económica</h3>
+            <div class="v5-line"><span>Expedientes</span><strong>@Simulation.Competition.Cases.Count</strong></div>
+            <div class="v5-line"><span>Investigaciones abiertas</span><strong>@Simulation.Competition.Cases.Count(c => c.Status == CompetitionCaseStatus.UnderInvestigation)</strong></div>
+            <div class="v5-line"><span>Fusiones revisadas</span><strong>@Simulation.Competition.MergerReviews.Count</strong></div>
+            @foreach (var item in Simulation.Competition.Cases.TakeLast(6).Reverse())
+            { <div class="v5-record"><strong>@item.CompanyName · @item.Market</strong><small>@item.Status · Multa @Money(item.Fine)</small><small>@item.EvidenceSummary</small></div> }
+            <p class="note">La multa máxima está limitada al 17% de las ventas del mercado afectado. La resolución depende de evidencia y gravedad registradas.</p>
+        </div>
+
+        <div class="admin-form">
+            <h3>Ambiente y trazabilidad material</h3>
+            @foreach (var resource in Simulation.Environment.Resources)
+            { <div class="v5-line"><span>@resource.ResourceName</span><strong>@resource.RemainingQuantity / @resource.InitialQuantity</strong></div> }
+            <div class="divider"></div>
+            <div class="v5-line"><span>Pasaportes de materiales</span><strong>@Simulation.Environment.MaterialPassports.Count</strong></div>
+            <div class="v5-line"><span>Proyectos de restauración</span><strong>@Simulation.Environment.RestorationProjects.Count</strong></div>
+            <div class="v5-line"><span>Extracción registrada</span><strong>@Simulation.Environment.Extractions.Sum(e => e.Amount)</strong></div>
+            <p class="note">La extracción solo puede ejecutarse cuando todas las comunidades afectadas registran una votación afirmativa e informada.</p>
+        </div>
+    </div>
+
+    <div class="v5-grid">
+        <form class="admin-form" @onsubmit="RecordCommunityWorkMonth" @onsubmit:preventDefault>
+            <h3>Registrar horas del mes</h3>
+            <label>Participante</label>
+            <select @bind="recordWorkCitizenId">
+                <option value="@Guid.Empty">Selecciona una persona</option>
+                @foreach (var participant in Simulation.CommunityWork.Participants)
+                { <option value="@participant.CitizenId">@CitizenName(participant.CitizenId)</option> }
+            </select>
+            <label>Periodo mensual</label><input type="number" min="1" @bind="recordWorkPeriod" />
+            <label>Horas completadas</label><input type="number" min="0" max="100" @bind="recordWorkHours" />
+            <button class="button" type="submit">Guardar cumplimiento</button>
+            <p class="note">Los beneficios de participación registrados son solo ventajas no esenciales. No se retiran ingreso básico, vivienda, salud ni educación.</p>
+        </form>
+
+        <form class="admin-form" @onsubmit="OpenCompetitionCase" @onsubmit:preventDefault>
+            <h3>Reportar posible abuso de mercado</h3>
+            <label>Empresa</label><input @bind="competitionCompany" maxlength="80" />
+            <label>Mercado afectado</label><input @bind="competitionMarket" maxlength="80" />
+            <div class="admin-inline">
+                <div><label>Precio razonable</label><input type="number" min="0.01" step="0.01" @bind="reasonablePrice" /></div>
+                <div><label>Precio cobrado</label><input type="number" min="0.01" step="0.01" @bind="chargedPrice" /></div>
+            </div>
+            <label>Ventas afectadas</label><input type="number" min="0" step="0.01" @bind="affectedSales" />
+            <label>Infracciones anteriores</label><input type="number" min="0" @bind="previousViolations" />
+            <label class="v5-check"><input type="checkbox" @bind="collusionAlleged" /> Posible acuerdo de precios</label>
+            <label class="v5-check"><input type="checkbox" @bind="firstSelfReporter" /> La empresa denunció primero</label>
+            <label class="v5-check"><input type="checkbox" @bind="cooperates" /> Colabora con la investigación</label>
+            <label>Evidencia</label><textarea @bind="competitionEvidence" rows="2"></textarea>
+            <button class="button" type="submit">Abrir investigación</button>
+        </form>
+
+        <div class="admin-form">
+            <h3>Resolver investigaciones de competencia</h3>
+            @foreach (var item in Simulation.Competition.Cases.Where(c => c.Status == CompetitionCaseStatus.UnderInvestigation))
+            {
+                <div class="v5-record">
+                    <strong>@item.CompanyName · @item.Market</strong>
+                    <small>Ventas @Money(item.AffectedSales) · @item.EvidenceSummary</small>
+                    <div class="admin-inline">
+                        <div><label>Gravedad (0–1)</label><input type="number" min="0" max="1" step="0.05" @bind="competitionSeverity" /></div>
+                    </div>
+                    <button class="button primary" type="button" @onclick="() => ResolveCompetitionCase(item.Id, true)">Confirmar infracción</button>
+                    <button class="button subtle" type="button" @onclick="() => ResolveCompetitionCase(item.Id, false)">Archivar sin sanción</button>
+                </div>
+            }
+            @if (!Simulation.Competition.Cases.Any(c => c.Status == CompetitionCaseStatus.UnderInvestigation))
+            { <p class="note">No hay investigaciones pendientes.</p> }
+        </div>
+
+        <form class="admin-form" @onsubmit="PublishMaterialPassport" @onsubmit:preventDefault>
+            <h3>Pasaporte de materiales</h3>
+            <label>Producto</label><input @bind="passportProduct" maxlength="80" />
+            <label>Material principal</label><input @bind="passportMaterial" maxlength="60" />
+            <label>Cantidad (unidades del inventario del modelo)</label><input type="number" min="0.01" step="0.01" @bind="passportMaterialQuantity" />
+            <label class="v5-check"><input type="checkbox" @bind="passportRepairable" /> Producto reparable</label>
+            <label>Destino de retorno/reciclaje</label><input @bind="passportReturnDestination" maxlength="100" />
+            <button class="button" type="submit">Publicar ficha</button>
+        </form>
+
+        <form class="admin-form" @onsubmit="CreateRestorationProject" @onsubmit:preventDefault>
+            <h3>Restauración ecológica</h3>
+            <label>Región</label><input @bind="restorationRegion" maxlength="80" />
+            <label>Recurso asociado</label>
+            <select @bind="restorationResource">
+                <option value="">Selecciona recurso</option>
+                @foreach (var resource in Simulation.Environment.Resources)
+                { <option value="@resource.ResourceName">@resource.ResourceName</option> }
+            </select>
+            <label>Cantidad objetivo a restaurar</label><input type="number" min="0.01" step="0.01" @bind="restorationTarget" />
+            <button class="button" type="submit">Crear proyecto</button>
+            @foreach (var project in Simulation.Environment.RestorationProjects.Where(p => p.Status != RestorationStatus.Completed))
+            { <div class="v5-record"><strong>@project.Region · @project.ResourceName</strong><small>Objetivo @project.TargetQuantity · @project.Status</small><button class="button subtle" type="button" @onclick="() => CompleteRestorationProject(project.Id)">Marcar restauración completada</button></div> }
+        </form>
+    </div>
+
+    <div class="v5-grid">
+        <div class="admin-form">
+            <h3>Mediación y justicia restaurativa</h3>
+            <p class="note">La mediación es voluntaria, requiere consentimiento individual y revocable de todas las partes. Los casos graves no pueden desviarse a este procedimiento.</p>
+            <label>Descripción del conflicto</label><textarea @bind="restorativeSummary" rows="2"></textarea>
+            <label>Gravedad</label><select @bind="restorativeSeverity">@foreach (var value in Enum.GetValues<CaseSeverity>()) { <option value="@value">@value</option> }</select>
+            <label>Primera parte</label><select @bind="restorativePartyOne"><option value="@Guid.Empty">Selecciona</option>@foreach (var citizen in Simulation.Population.Citizens) { <option value="@citizen.Id">@citizen.Name</option> }</select>
+            <label>Segunda parte</label><select @bind="restorativePartyTwo"><option value="@Guid.Empty">Selecciona</option>@foreach (var citizen in Simulation.Population.Citizens) { <option value="@citizen.Id">@citizen.Name</option> }</select>
+            <button class="button" type="button" @onclick="OpenRestorativeCase">Abrir expediente de mediación</button>
+            @foreach (var caseItem in Simulation.RestorativeJustice.Cases.OrderByDescending(c => c.Id).Take(8))
+            {
+                <div class="v5-record">
+                    <strong>@caseItem.Severity · @caseItem.Status</strong>
+                    <small>@caseItem.Summary</small>
+                    @foreach (var partyId in caseItem.RequiredParties)
+                    {
+                        <div class="v5-line"><span>@CitizenName(partyId) · @(caseItem.PartyConsents.ContainsKey(partyId) ? (caseItem.PartyConsents[partyId] ? "Aceptó" : "Rechazó") : "Sin respuesta")</span>
+                            @if (caseItem.Status == JusticeCaseStatus.Open)
+                            {
+                                <span><button class="button subtle" type="button" @onclick="() => RecordRestorativeConsent(caseItem.Id, partyId, true)">Aceptar</button>
+                                <button class="button subtle" type="button" @onclick="() => RecordRestorativeConsent(caseItem.Id, partyId, false)">Rechazar</button></span>
+                            }
+                            else if (caseItem.Status == JusticeCaseStatus.RestorativeProcess && caseItem.PartyConsents.ContainsKey(partyId) && caseItem.PartyConsents[partyId])
+                            {
+                                <button class="button subtle" type="button" @onclick="() => RecordRestorativeConsent(caseItem.Id, partyId, false)">Retirar consentimiento</button>
+                            }
+                        </div>
+                    }
+                    @if (caseItem.Status == JusticeCaseStatus.Open)
+                    {
+                        <button class="button" type="button" @onclick="() => StartRestorativeCase(caseItem.Id)">Iniciar proceso con consentimiento unánime</button>
+                        <button class="button subtle" type="button" @onclick="() => ReferRestorativeCase(caseItem.Id)">Remitir a justicia formal</button>
+                    }
+                    else if (caseItem.Status == JusticeCaseStatus.RestorativeProcess)
+                    {
+                        <button class="button" type="button" @onclick="() => ResolveRestorativeCase(caseItem.Id)">Cerrar proceso restaurativo</button>
+                    }
+                </div>
+            }
+        </div>
+
+        <form class="admin-form" @onsubmit="OpenFormalProceeding" @onsubmit:preventDefault>
+            <h3>Abrir expediente judicial</h3>
+            <label>Descripción de los hechos</label><textarea @bind="justiceSummary" rows="2"></textarea>
+            <label>Tipo de delito</label><select @bind="justiceOffense">@foreach (var value in Enum.GetValues<OffenseType>()) { <option value="@value">@value</option> }</select>
+            <label>Gravedad</label><select @bind="justiceSeverity">@foreach (var value in Enum.GetValues<CaseSeverity>()) { <option value="@value">@value</option> }</select>
+            <label>Persona acusada</label><select @bind="justiceDefendantId"><option value="@Guid.Empty">Selecciona</option>@foreach (var citizen in Simulation.Population.Citizens) { <option value="@citizen.Id">@citizen.Name</option> }</select>
+            <label>Persona víctima (opcional)</label><select @bind="justiceVictimId"><option value="@Guid.Empty">Sin víctima individual registrada</option>@foreach (var citizen in Simulation.Population.Citizens) { <option value="@citizen.Id">@citizen.Name</option> }</select>
+            <label>Fiscalía independiente</label><select @bind="justiceProsecutorId"><option value="@Guid.Empty">Selecciona</option>@foreach (var citizen in Simulation.Population.Citizens) { <option value="@citizen.Id">@citizen.Name</option> }</select>
+            <label>Defensa pública</label><select @bind="justiceDefenderId"><option value="@Guid.Empty">Selecciona</option>@foreach (var citizen in Simulation.Population.Citizens) { <option value="@citizen.Id">@citizen.Name</option> }</select>
+            <label class="v5-check"><input type="checkbox" @bind="immediateFamilySafetyRisk" /> Riesgo inmediato en caso de violencia familiar</label>
+            <button class="button" type="submit">Abrir expediente y activar protección cuando proceda</button>
+        </form>
+
+        <form class="admin-form" @onsubmit="ConfigurePenaltyRange" @onsubmit:preventDefault>
+            <h3>Publicar escala penal aprobada</h3>
+            <label>Delito</label><select @bind="penaltyOffense">@foreach (var value in Enum.GetValues<OffenseType>()) { <option value="@value">@value</option> }</select>
+            <div class="admin-inline"><div><label>Mínimo (meses)</label><input type="number" min="0" @bind="penaltyMinimum" /></div><div><label>Máximo (meses)</label><input type="number" min="0" @bind="penaltyMaximum" /></div></div>
+            <label>Referencia a ley aprobada</label><input @bind="penaltyLawReference" maxlength="120" />
+            <button class="button" type="submit">Registrar escala legal</button>
+            <p class="note">El proyecto no inventa penas. Sin una referencia legal aprobada no puede dictarse sentencia.</p>
+        </form>
+
+        <div class="admin-form">
+            <h3>Asignar tribunal y jurado</h3>
+            @foreach (var proceeding in Simulation.FormalJustice.Proceedings.Where(p => p.Status is FormalProceedingStatus.Investigation or FormalProceedingStatus.RetrialOrdered))
+            {
+                <div class="v5-record"><strong>@proceeding.Offense · @CitizenName(proceeding.DefendantId)</strong>
+                    <small>Jueces disponibles: @CareerJudgeIds().Length · Jurados ciudadanos: @Simulation.Population.TotalPopulation</small>
+                    <button class="button" type="button" @onclick="() => AssignFormalTrial(proceeding.Id)">Sortear tres jueces y siete jurados</button>
+                </div>
+            }
+            @foreach (var proceeding in Simulation.FormalJustice.Proceedings.Where(p => p.Status == FormalProceedingStatus.AwaitingTrial))
+            {
+                <div class="v5-record"><strong>Jurado · @proceeding.Offense</strong><small>Votos de culpabilidad (los restantes serán de no culpabilidad)</small>
+                    <input type="number" min="0" max="7" @bind="juryGuiltyVotes" />
+                    <button class="button" type="button" @onclick="() => RecordJuryVerdict(proceeding.Id)">Registrar veredicto de siete votos</button>
+                </div>
+            }
+        </div>
+
+        <div class="admin-form">
+            <h3>Sentencias y apelaciones</h3>
+            @foreach (var proceeding in Simulation.FormalJustice.Proceedings.Where(p => p.Status is FormalProceedingStatus.AwaitingSentence or FormalProceedingStatus.Appealed))
+            {
+                <div class="v5-record"><strong>@proceeding.Offense · @proceeding.Status</strong>
+                    @if (proceeding.Status == FormalProceedingStatus.AwaitingSentence)
+                    {
+                        <label>Meses de sanción</label><input type="number" min="0" @bind="sentenceMonths" />
+                        <label>Motivación</label><input @bind="sentenceRationale" maxlength="200" />
+                        <button class="button" type="button" @onclick="() => SetFormalSentence(proceeding.Id)">Dictar sentencia</button>
+                    }
+                    else
+                    {
+                        <button class="button" type="button" @onclick="() => ResolveFormalAppeal(proceeding.Id, true)">Confirmar resolución</button>
+                        <button class="button subtle" type="button" @onclick="() => ResolveFormalAppeal(proceeding.Id, false)">Anular y ordenar nuevo juicio</button>
+                    }
+                </div>
+            }
+        </div>
+    </div>
+
+    <div class="v5-grid">
+        <form class="admin-form" @onsubmit="RegisterScienceAdvisor" @onsubmit:preventDefault>
+            <h3>Consejo Científico</h3>
+            <label>Persona residente experta</label><select @bind="scienceAdvisorId"><option value="@Guid.Empty">Selecciona</option>@foreach (var citizen in Simulation.Population.Citizens) { <option value="@citizen.Id">@citizen.Name</option> }</select>
+            <label>Especialidad</label><input @bind="scienceSpecialty" maxlength="80" />
+            <button class="button" type="submit">Registrar asesor/a</button>
+            <small class="note">El Consejo asesora en tecnología, salud y medio ambiente, pero sus recomendaciones no sustituyen decisiones electas.</small>
+        </form>
+
+        <form class="admin-form" @onsubmit="SubmitScientificRecommendation" @onsubmit:preventDefault>
+            <h3>Publicar recomendación científica</h3>
+            <label>Asesor/a</label><select @bind="recommendationAdvisorId"><option value="@Guid.Empty">Selecciona</option>@foreach (var advisor in Simulation.ScienceCouncil.Advisors.Where(a => a.IsActive)) { <option value="@advisor.CitizenId">@CitizenName(advisor.CitizenId) · @advisor.Specialty</option> }</select>
+            <label>Área</label><select @bind="recommendationArea">@foreach (var value in Enum.GetValues<ScientificAdviceArea>()) { <option value="@value">@value</option> }</select>
+            <label>Título</label><input @bind="recommendationTitle" maxlength="100" />
+            <label>Evaluación</label><textarea @bind="recommendationAssessment" rows="2"></textarea>
+            <label>Incertidumbres y límites</label><textarea @bind="recommendationUncertainties" rows="2"></textarea>
+            <button class="button" type="submit">Publicar consejo</button>
+            <label>Persona responsable de responder (funcionario electo)</label><select @bind="scienceDecisionMakerId"><option value="@Guid.Empty">Selecciona</option>
+                @foreach (var official in Simulation.Accountability.Officials.Where(o => o.Status == OfficialStatus.Active && (o.Office.Contains("Congres", StringComparison.OrdinalIgnoreCase) || o.Office.Contains("Ejecutivo", StringComparison.OrdinalIgnoreCase) || o.Office.Contains("Representante", StringComparison.OrdinalIgnoreCase))) )
+                { <option value="@official.CitizenId">@CitizenName(official.CitizenId) · @official.Office</option> }
+            </select>
+            <label>Respuesta institucional</label><input @bind="scienceGovernmentResponse" maxlength="180" />
+            <label class="v5-check"><input type="checkbox" @bind="scienceRecommendationAccepted" /> Se acepta la recomendación</label>
+            @foreach (var recommendation in Simulation.ScienceCouncil.Recommendations.Where(r => !r.DecisionMakerId.HasValue))
+            { <div class="v5-record"><strong>@recommendation.Title</strong><small>Incertidumbres: @recommendation.Uncertainties</small><button class="button" type="button" @onclick="() => RespondToScientificRecommendation(recommendation.Id)">Registrar respuesta</button></div> }
+        </form>
+
+        <form class="admin-form" @onsubmit="SubmitBioethicsReview" @onsubmit:preventDefault>
+            <h3>Revisión bioética</h3>
+            <label>Intervención</label><input @bind="bioethicsName" maxlength="100" />
+            <label>Tipo</label><select @bind="bioethicsType">@foreach (var value in Enum.GetValues<BioethicsInterventionType>()) { <option value="@value">@value</option> }</select>
+            <label>Finalidad pública</label><textarea @bind="bioethicsPurpose" rows="2"></textarea>
+            <label>Referencia de consentimiento informado</label><input @bind="bioethicsConsent" maxlength="100" />
+            <label>Evaluación clínica independiente</label><input @bind="bioethicsClinicalReview" maxlength="100" />
+            <label>Responsable humano</label><select @bind="bioethicsResponsibleId"><option value="@Guid.Empty">Selecciona</option>@foreach (var citizen in Simulation.Population.Citizens) { <option value="@citizen.Id">@citizen.Name</option> }</select>
+            <button class="button" type="submit">Enviar a comité bioético</button>
+            <label>Motivación de la resolución</label><input @bind="bioethicsDecisionRationale" maxlength="160" />
+            @foreach (var review in Simulation.Bioethics.Reviews.Where(r => r.Status == BioethicsStatus.Submitted))
+            { <div class="v5-record"><strong>@review.InterventionName · pendiente</strong><button class="button" type="button" @onclick="() => ResolveBioethicsReview(review.Id, true)">Aprobar</button><button class="button subtle" type="button" @onclick="() => ResolveBioethicsReview(review.Id, false)">Rechazar</button></div> }
+        </form>
+
+        <form class="admin-form" @onsubmit="PublishGenderBudgetAudit" @onsubmit:preventDefault>
+            <h3>Auditoría presupuestaria de género</h3>
+            <label>Área presupuestaria</label><input @bind="genderBudgetArea" maxlength="80" />
+            <label>Evaluación de impacto</label><textarea @bind="genderBudgetImpact" rows="2"></textarea>
+            <label>Acciones correctivas</label><textarea @bind="genderBudgetCorrections" rows="2"></textarea>
+            <button class="button" type="submit">Publicar auditoría anual</button>
+            @foreach (var audit in Simulation.GenderEquality.BudgetAudits.TakeLast(3).Reverse())
+            { <div class="v5-record"><strong>@audit.Year · @audit.BudgetArea</strong><small>@audit.ImpactAssessment</small></div> }
+        </form>
+
+        <form class="admin-form" @onsubmit="ReviewCandidateParity" @onsubmit:preventDefault>
+            <h3>Igualdad de género</h3>
+            <label>Candidatas mujeres</label><input type="number" min="0" @bind="parityWomen" />
+            <label>Candidatos hombres</label><input type="number" min="0" @bind="parityMen" />
+            <label>No binario</label><input type="number" min="0" @bind="parityNonBinary" />
+            <label>No declarado</label><input type="number" min="0" @bind="parityUndisclosed" />
+            <label>Referencia a lista publicada</label><input @bind="parityReference" maxlength="100" />
+            <button class="button" type="submit">Revisar paridad 50/50</button>
+            <p class="note">No se asigna género a personas del padrón. La revisión usa cantidades agregadas declaradas para la lista.</p>
+        </form>
+    </div>
+
+    <div class="v5-grid">
+        <form class="admin-form" @onsubmit="SubmitPublicSpacePermit" @onsubmit:preventDefault>
+            <h3>Permiso de espacio público</h3>
+            <label>Barrio</label><select @bind="permitNeighborhoodId"><option value="@Guid.Empty">Selecciona</option>@foreach (var n in Simulation.Neighborhoods.Neighborhoods) { <option value="@n.Id">@n.Name</option> }</select>
+            <label>Organizador</label><input @bind="permitOrganizer" maxlength="80" />
+            <label>Actividad (cultural, religiosa, vecinal…)</label><input @bind="permitActivity" maxlength="120" />
+            <label>Lugar</label><input @bind="permitPlace" maxlength="100" />
+            <label>Día solicitado (calendario de simulación)</label><input type="number" min="0" @bind="permitRequestedDay" />
+            <label>Ancho del carril de emergencia (m)</label><input type="number" min="0.1" step="0.1" @bind="permitLaneWidth" />
+            <label class="v5-check"><input type="checkbox" @bind="permitLaneClear" /> Se mantendrá libre el carril</label>
+            <label class="v5-check"><input type="checkbox" @bind="permitCurveObstacles" /> Hay obstáculos en curvas o intersecciones</label>
+            <label>Justificación pública de una eventual negativa</label><textarea @bind="permitDecisionRationale" rows="2"></textarea>
+            <label class="v5-check"><input type="checkbox" @bind="permitConcreteRisk" /> Existe riesgo concreto documentado</label>
+            <label class="v5-check"><input type="checkbox" @bind="permitAlternativesOffered" /> Se ofrecieron alternativas razonables</label>
+            <label>Alternativa ofrecida</label><input @bind="permitAlternativeText" maxlength="120" />
+            <button class="button" type="submit">Presentar solicitud</button>
+            <p class="note">La autoridad tiene diez días hábiles. El silencio concede el permiso si respeta los requisitos técnicos; festivos se registran aparte.</p>
+        </form>
+
+        <div class="admin-form">
+            <h3>Solicitudes y resoluciones</h3>
+            @foreach (var permit in Simulation.PublicSpacePermits.Permits.TakeLast(8).Reverse())
+            {
+                <div class="v5-record"><strong>@permit.ActivityDescription · @permit.Status</strong><small>@permit.Place · @permit.Organizer · día @permit.RequestedDay</small>
+                    @if (permit.Status == PublicSpacePermitStatus.Pending)
+                    {
+                        <button class="button" type="button" @onclick="() => ResolvePublicSpacePermit(permit.Id, true)">Aprobar</button>
+                        <button class="button subtle" type="button" @onclick="() => ResolvePublicSpacePermit(permit.Id, false)">Negar con evidencia y alternativa</button>
+                    }
+                    @if (permit.Status == PublicSpacePermitStatus.Denied)
+                    { <button class="button" type="button" @onclick="() => AppealPublicSpacePermit(permit.Id)">Apelar negativa</button> }
+                    @if (permit.Status == PublicSpacePermitStatus.Appealed)
+                    { <button class="button" type="button" @onclick="() => ResolvePublicSpaceAppeal(permit.Id, false)">Juez revoca negativa</button><button class="button subtle" type="button" @onclick="() => ResolvePublicSpaceAppeal(permit.Id, true)">Juez confirma negativa</button> }
+                    @if (permit.Status is not (PublicSpacePermitStatus.Closed or PublicSpacePermitStatus.Overturned))
+                    { <button class="button subtle" type="button" @onclick="() => NotifyPublicSpaceEmergency(permit.Id)">Liberar carril por emergencia</button> }
+                </div>
+            }
+        </div>
+
+        <form class="admin-form" @onsubmit="RegisterAISystem" @onsubmit:preventDefault>
+            <h3>Registro público de IA</h3>
+            <label>Nombre del sistema</label><input @bind="aiName" maxlength="100" />
+            <label>Responsable humano</label><select @bind="aiResponsibleId"><option value="@Guid.Empty">Selecciona</option>@foreach (var c in Simulation.Population.Citizens) { <option value="@c.Id">@c.Name</option> }</select>
+            <label>Uso de datos</label><textarea @bind="aiDataUse" rows="2"></textarea>
+            <label>Referencia pública de auditoría</label><input @bind="aiAuditReference" maxlength="100" />
+            <label>Consumo mensual estimado (kWh)</label><input type="number" min="0" step="0.1" @bind="aiEnergyEstimate" />
+            <label class="v5-check"><input type="checkbox" @bind="aiHighImpact" /> Alto impacto sobre personas</label>
+            <label class="v5-check"><input type="checkbox" @bind="aiOversight" /> Supervisión humana efectiva</label>
+            <label class="v5-check"><input type="checkbox" @bind="aiExplainable" /> Resultados explicables</label>
+            <label class="v5-check"><input type="checkbox" @bind="aiAutonomousDecision" /> Toma decisiones finales autónomas</label>
+            <label class="v5-check"><input type="checkbox" @bind="aiImpactAssessment" /> Evaluación de impacto completada</label>
+            <button class="button" type="submit">Registrar sistema</button>
+        </form>
+
+        <form class="admin-form" @onsubmit="SubmitConstitutionalChallenge" @onsubmit:preventDefault>
+            <h3>Revisión constitucional</h3>
+            <label>Referencia de la ley o medida</label><input @bind="challengeLawReference" maxlength="100" />
+            <label>Medida impugnada</label><textarea @bind="challengeMeasure" rows="2"></textarea>
+            <label>Derecho afectado</label><select @bind="challengeRight">@foreach (var value in Enum.GetValues<FundamentalRight>()) { <option value="@value">@value</option> }</select>
+            <label class="v5-check"><input type="checkbox" @bind="challengeHasProtectedRight" /> La medida afecta el derecho seleccionado</label>
+            <label class="v5-check"><input type="checkbox" @bind="challengeContentNeutral" /> Es neutral respecto del contenido religioso/cultural/ideológico</label>
+            <label class="v5-check"><input type="checkbox" @bind="challengeConcreteHarm" /> Hay evidencia concreta de daño o riesgo</label>
+            <label class="v5-check"><input type="checkbox" @bind="challengeAlternativesConsidered" /> Se consideraron alternativas menos restrictivas</label>
+            <button class="button" type="submit">Presentar impugnación</button>
+            <p class="note">La mayoría no puede invalidar una sentencia constitucional. La revisión exige tribunal independiente y motivación.</p>
+        </form>
+
+        <div class="admin-form">
+            <h3>Tribunal constitucional</h3>
+            @foreach (var challenge in Simulation.ConstitutionalCourt.Challenges.Where(c => c.Status == ConstitutionalCaseStatus.AwaitingPanel))
+            {
+                <div class="v5-record"><strong>@challenge.LawReference</strong><small>@challenge.ChallengedMeasure</small>
+                    <button class="button" type="button" @onclick="() => AssignConstitutionalPanel(challenge.Id)">Sortear tres jueces de carrera</button>
+                </div>
+            }
+            @foreach (var challenge in Simulation.ConstitutionalCourt.Challenges.Where(c => c.Status == ConstitutionalCaseStatus.AwaitingRuling))
+            {
+                <div class="v5-record"><strong>@challenge.LawReference · panel @challenge.JudgeIds.Count</strong>
+                    <label>Votos a favor de la constitucionalidad (0–3)</label><input type="number" min="0" max="3" @bind="constitutionalVotes" />
+                    <button class="button" type="button" @onclick="() => RuleConstitutionalChallenge(challenge.Id)">Emitir resolución</button>
+                </div>
+            }
+        </div>
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(message))
+    { <p class="admin-message">@message</p> }
+    <p class="note v5-disclaimer">Los órganos, procedimientos y parámetros de esta pantalla son reglas del modelo ASUL, no una descripción de instituciones reales ni una recomendación legal. Los importes, escalas penales, reservas y criterios técnicos deben aprobarse o calibrarse como parámetros visibles.</p>
+</section>
+
+@code {
+    private SimulationEngine Simulation => Session.Current;
+    private int CurrentMonth => Simulation.CurrentDay / 30;
+    private string message = string.Empty;
+    private static string Money(decimal value) => value.ToString("C0", CultureInfo.GetCultureInfo("es-MX"));
+
+    private string householdName = "Hogar comunitario";
+    private Guid householdResidentId;
+    private Guid dwellingId;
+    private Guid selectedHouseholdId;
+    private Guid residentToAddId;
+    private Guid profileCitizenId;
+    private bool isStudent, hasCareResponsibilities, hasDisability, isIll;
+
+    private Guid communityCitizenId;
+    private string communityTaskName = "Huerto urbano";
+    private CommunityTaskType communityTaskType = CommunityTaskType.UrbanGardens;
+    private int communityWeeklyHours = 10;
+
+    private string resourceName = "Cobre";
+    private decimal resourceInitialQuantity = 1000m;
+    private string selectedResourceName = string.Empty;
+    private decimal extractionAmount = 10m;
+    private string extractionPurpose = "Materiales para infraestructura comunitaria";
+    private Guid selectedExtractionProposalId;
+    private Guid voteNeighborhoodId;
+    private int consentYes = 1, consentNo, consentAbstentions;
+    private string disclosureVersion = "estudio-v1";
+    private bool informedConsentConfirmed;
+
+    private Guid electionNeighborhoodId;
+    private Guid candidateOneId, candidateTwoId;
+    private bool reElectionAuthorized;
+    private Guid electionSessionId, electionVoterId, electionVoteCandidateId;
+    private decimal representativeSalary = 20000m;
+    private decimal lowestPublicWage = 10000m;
+    private Neighborhood? SelectedElectionNeighborhood => Simulation.Neighborhoods.FindNeighborhood(electionNeighborhoodId);
+    private NeighborhoodElectionSession? SelectedElectionSession => Simulation.Democracy.ElectionSessions.FirstOrDefault(e => e.Id == electionSessionId && !e.IsClosed);
+    private Neighborhood? SelectedElectionSessionNeighborhood => SelectedElectionSession is null ? null : Simulation.Neighborhoods.FindNeighborhood(SelectedElectionSession.NeighborhoodId);
+
+    private string billTitle = "";
+    private string billDescription = "";
+    private Guid selectedBillId, billNeighborhoodId;
+    private int billYes = 1, billNo, billAbstentions, assemblyYes = 1, assemblyNo, assemblyAbstentions;
+    private int consultationYes = 1, consultationNo;
+
+    private Guid officialCitizenId, assetCitizenId;
+    private Guid congressVoterId, congressCandidateId, executiveVoterId;
+    private Guid executiveCandidateOneId, executiveCandidateTwoId, executiveCandidateThreeId, executiveCandidateFourId, executiveCandidateFiveId;
+    private readonly Dictionary<Guid, Guid?> congressBallots = [];
+    private readonly Dictionary<Guid, IReadOnlyList<Guid>> executiveBallots = [];
+    private IEnumerable<Citizen> EligibleExecutiveCandidates => Simulation.Population.Citizens
+        .Where(c => !Simulation.Accountability.Officials.Any(o => o.CitizenId == c.Id && o.Status == OfficialStatus.Active && o.Office != "Consejo Ejecutivo"));
+    private bool congressReelectionApproved;
+    private readonly HashSet<Guid> comptrollerVolunteerIds = [];
+    private string officialOffice = "Funcionario público";
+    private decimal officialSalary = 20000m;
+    private int officialTermMonths = 24;
+    private decimal assetTotal;
+    private string assetSummary = "";
+    private string contractBuyer = "Consejo Ejecutivo";
+    private string contractSupplier = "";
+    private string contractPurpose = "";
+    private decimal contractAmount = 1m;
+    private string contractReference = "";
+
+    private int recordWorkPeriod = 1;
+    private int recordWorkHours;
+    private Guid recordWorkCitizenId;
+
+    private string competitionCompany = "";
+    private string competitionMarket = "";
+    private decimal reasonablePrice = 10m;
+    private decimal chargedPrice = 12m;
+    private decimal affectedSales = 1000m;
+    private int previousViolations;
+    private bool collusionAlleged;
+    private bool firstSelfReporter;
+    private bool cooperates;
+    private string competitionEvidence = "";
+    private decimal competitionSeverity = 0.5m;
+
+    private string passportProduct = "";
+    private string passportMaterial = "";
+    private decimal passportMaterialQuantity = 1m;
+    private bool passportRepairable = true;
+    private string passportReturnDestination = "Centro municipal de reciclaje";
+    private string restorationRegion = "Zona de restauración";
+    private string restorationResource = "";
+    private decimal restorationTarget = 1m;
+
+    private string restorativeSummary = "";
+    private CaseSeverity restorativeSeverity = CaseSeverity.Minor;
+    private Guid restorativePartyOne, restorativePartyTwo;
+
+    private string justiceSummary = "";
+    private OffenseType justiceOffense = OffenseType.Other;
+    private CaseSeverity justiceSeverity = CaseSeverity.Moderate;
+    private Guid justiceDefendantId, justiceVictimId, justiceProsecutorId, justiceDefenderId;
+    private bool immediateFamilySafetyRisk;
+    private OffenseType penaltyOffense = OffenseType.Other;
+    private int penaltyMinimum, penaltyMaximum = 12;
+    private string penaltyLawReference = "";
+    private int juryGuiltyVotes = 4;
+    private int sentenceMonths;
+    private string sentenceRationale = "";
+
+    private Guid scienceAdvisorId, recommendationAdvisorId;
+    private string scienceSpecialty = "";
+    private ScientificAdviceArea recommendationArea = ScientificAdviceArea.Other;
+    private string recommendationTitle = "";
+    private string recommendationAssessment = "";
+    private string recommendationUncertainties = "";
+    private Guid scienceDecisionMakerId;
+    private string scienceGovernmentResponse = "";
+    private bool scienceRecommendationAccepted;
+
+    private string bioethicsName = "";
+    private BioethicsInterventionType bioethicsType = BioethicsInterventionType.MedicalTreatment;
+    private string bioethicsPurpose = "";
+    private string bioethicsConsent = "";
+    private string bioethicsClinicalReview = "";
+    private Guid bioethicsResponsibleId;
+    private string bioethicsDecisionRationale = "";
+    private string genderBudgetArea = "";
+    private string genderBudgetImpact = "";
+    private string genderBudgetCorrections = "";
+
+    private int parityWomen, parityMen, parityNonBinary, parityUndisclosed;
+    private string parityReference = "";
+
+    private Guid permitNeighborhoodId;
+    private string permitOrganizer = "";
+    private string permitActivity = "";
+    private string permitPlace = "";
+    private int permitRequestedDay;
+    private decimal permitLaneWidth = 3m;
+    private bool permitLaneClear = true;
+    private bool permitCurveObstacles;
+    private string permitDecisionRationale = "";
+    private bool permitConcreteRisk;
+    private bool permitAlternativesOffered;
+    private string permitAlternativeText = "";
+
+    private string aiName = "";
+    private Guid aiResponsibleId;
+    private string aiDataUse = "";
+    private string aiAuditReference = "";
+    private decimal aiEnergyEstimate;
+    private bool aiHighImpact, aiOversight = true, aiExplainable = true, aiAutonomousDecision, aiImpactAssessment;
+
+    private string challengeLawReference = "";
+    private string challengeMeasure = "";
+    private FundamentalRight challengeRight = Enum.GetValues<FundamentalRight>().First();
+    private bool challengeHasProtectedRight = true;
+    private bool challengeContentNeutral;
+    private bool challengeConcreteHarm;
+    private bool challengeAlternativesConsidered;
+    private int constitutionalVotes = 2;
+
+    private Guid selectedAuditAssignmentId;
+    private Guid selectedAuditAuditorId;
+    private string auditEntityType = "Contrato público";
+    private string auditEntityReference = "";
+    private Guid auditEntityId;
+    private string auditAction = "Consulta de expediente";
+    private string auditSection = "Hallazgos";
+    private string auditChangeDescription = "";
+    private string auditReportHash = "";
+    private string anonymousAllegation = "";
+    private string anonymousEvidence = "";
+    private Guid anonymousSubjectId;
+    private string findingResolution = "Investigación imparcial y resolución motivada.";
+    private Guid selectedExternalSampleId;
+    private string externalAuditFindings = "";
+    private bool externalAuditDiscrepancy;
+
+    private void RecordCommunityWorkMonth()
+    {
+        try
+        {
+            Citizen citizen = Simulation.Population.FindCitizen(recordWorkCitizenId) ?? throw new InvalidOperationException("Selecciona un participante.");
+            CommunityServiceMonth record = Simulation.CommunityWork.RecordMonth(citizen, recordWorkPeriod, recordWorkHours);
+            message = $"Registro mensual guardado. Beneficios complementarios: {(record.ParticipationBenefitsActive ? "activos" : "no activados")}. Los derechos esenciales permanecen intactos.";
+        }
+        catch (Exception ex) { message = $"No se pudo registrar el mes: {ex.Message}"; }
+    }
+
+    private void OpenCompetitionCase()
+    {
+        try
+        {
+            CompetitionCase item = Simulation.Competition.OpenCase(competitionCompany, competitionMarket, reasonablePrice,
+                chargedPrice, affectedSales, collusionAlleged, firstSelfReporter, cooperates, previousViolations, CurrentMonth, competitionEvidence);
+            message = $"Investigación de competencia abierta: {item.Id}.";
+        }
+        catch (Exception ex) { message = $"No se pudo abrir la investigación: {ex.Message}"; }
+    }
+
+    private void ResolveCompetitionCase(Guid caseId, bool proven)
+    {
+        try
+        {
+            CompetitionCase item = Simulation.Competition.Resolve(caseId, proven, competitionSeverity);
+            message = item.Status == CompetitionCaseStatus.Sanctioned
+                ? $"Infracción acreditada. Multa: {Money(item.Fine)}; suspensión sectorial: {(item.SectorLicenseSuspended ? "sí" : "no")}."
+                : "Investigación archivada sin sanción.";
+        }
+        catch (Exception ex) { message = $"No se pudo resolver el expediente: {ex.Message}"; }
+    }
+
+    private void PublishMaterialPassport()
+    {
+        try
+        {
+            var materials = new Dictionary<string, decimal> { [passportMaterial] = passportMaterialQuantity };
+            MaterialPassport passport = Simulation.Environment.PublishMaterialPassport(passportProduct, materials,
+                passportRepairable, passportReturnDestination, CurrentMonth);
+            message = $"Pasaporte de materiales publicado: {passport.Id}.";
+        }
+        catch (Exception ex) { message = $"No se pudo publicar el pasaporte: {ex.Message}"; }
+    }
+
+    private void CreateRestorationProject()
+    {
+        try
+        {
+            RestorationProject project = Simulation.Environment.CreateRestorationProject(restorationRegion, restorationResource, restorationTarget, CurrentMonth);
+            message = $"Proyecto de restauración creado: {project.Id}.";
+        }
+        catch (Exception ex) { message = $"No se pudo crear el proyecto: {ex.Message}"; }
+    }
+
+    private void CompleteRestorationProject(Guid projectId)
+    {
+        try
+        {
+            RestorationProject project = Simulation.Environment.CompleteRestorationProject(projectId, CurrentMonth);
+            message = $"Restauración registrada para {project.ResourceName}: {project.TargetQuantity} unidades.";
+        }
+        catch (Exception ex) { message = $"No se pudo completar el proyecto: {ex.Message}"; }
+    }
+
+    private void OpenRestorativeCase()
+    {
+        try
+        {
+            if (restorativePartyOne == Guid.Empty || restorativePartyTwo == Guid.Empty || restorativePartyOne == restorativePartyTwo)
+                throw new InvalidOperationException("Selecciona dos partes distintas.");
+            JusticeCase justiceCase = Simulation.RestorativeJustice.OpenCase(restorativeSummary, restorativeSeverity,
+                new[] { restorativePartyOne, restorativePartyTwo });
+            message = $"Expediente restaurativo abierto: {justiceCase.Id}. Aún no inicia hasta que ambas partes consientan.";
+        }
+        catch (Exception ex) { message = $"No se pudo abrir la mediación: {ex.Message}"; }
+    }
+
+    private void RecordRestorativeConsent(Guid caseId, Guid partyId, bool consent)
+    {
+        try
+        {
+            JusticeCase justiceCase = Simulation.RestorativeJustice.Cases.First(c => c.Id == caseId);
+            justiceCase.SetPartyConsent(partyId, consent);
+            message = $"Consentimiento individual registrado para {CitizenName(partyId)}: {(consent ? "aceptó" : "rechazó")}.";
+        }
+        catch (Exception ex) { message = $"No se pudo registrar el consentimiento: {ex.Message}"; }
+    }
+
+    private void StartRestorativeCase(Guid caseId)
+    {
+        try
+        {
+            if (!Simulation.RestorativeJustice.TryStartRestorativeProcess(caseId))
+                throw new InvalidOperationException("Se requiere un caso no grave y consentimiento afirmativo de todas las partes.");
+            message = "Proceso restaurativo iniciado por consentimiento unánime.";
+        }
+        catch (Exception ex) { message = $"No se pudo iniciar el proceso: {ex.Message}"; }
+    }
+
+    private void ReferRestorativeCase(Guid caseId)
+    {
+        try { Simulation.RestorativeJustice.ReferToFormalJustice(caseId); message = "Caso remitido a justicia formal."; }
+        catch (Exception ex) { message = $"No se pudo remitir el caso: {ex.Message}"; }
+    }
+
+    private void ResolveRestorativeCase(Guid caseId)
+    {
+        try { Simulation.RestorativeJustice.ResolveRestorativeCase(caseId); message = "Proceso restaurativo concluido."; }
+        catch (Exception ex) { message = $"No se pudo cerrar el proceso: {ex.Message}"; }
+    }
+
+    private void OpenFormalProceeding()
+    {
+        try
+        {
+            FormalProceeding proceeding = Simulation.FormalJustice.OpenProceeding(justiceSummary, justiceOffense, justiceSeverity,
+                justiceDefendantId, justiceVictimId == Guid.Empty ? Array.Empty<Guid>() : new[] { justiceVictimId },
+                justiceProsecutorId, justiceDefenderId, CurrentMonth, immediateFamilySafetyRisk);
+            message = $"Expediente judicial abierto: {proceeding.Id}. La protección inmediata se registró cuando correspondía.";
+        }
+        catch (Exception ex) { message = $"No se pudo abrir el expediente: {ex.Message}"; }
+    }
+
+    private void ConfigurePenaltyRange()
+    {
+        try
+        {
+            PenaltyRange range = Simulation.FormalJustice.ConfigurePenaltyRange(penaltyOffense, penaltyMinimum, penaltyMaximum, penaltyLawReference);
+            message = $"Escala penal publicada para {range.Offense}: {range.MinimumMonths}–{range.MaximumMonths} meses.";
+        }
+        catch (Exception ex) { message = $"No se pudo publicar la escala penal: {ex.Message}"; }
+    }
+
+    private Guid[] CareerJudgeIds() => Simulation.Accountability.Officials
+        .Where(o => o.Status == OfficialStatus.Active && o.Office.Contains("juez", StringComparison.OrdinalIgnoreCase))
+        .Select(o => o.CitizenId).Distinct().ToArray();
+
+    private void AssignFormalTrial(Guid proceedingId)
+    {
+        try
+        {
+            FormalProceeding proceeding = Simulation.FormalJustice.AssignTrialBySortition(proceedingId,
+                CareerJudgeIds(), Simulation.Population.Citizens.Select(c => c.Id), Random.Shared);
+            message = $"Tribunal sorteado: {proceeding.JudgeIds.Count} jueces y {proceeding.JurorIds.Count} jurados.";
+        }
+        catch (Exception ex) { message = $"No se pudo sortear el tribunal: {ex.Message}"; }
+    }
+
+    private void RecordJuryVerdict(Guid proceedingId)
+    {
+        try
+        {
+            FormalProceeding proceeding = Simulation.FormalJustice.RecordJuryVerdict(proceedingId, juryGuiltyVotes, 7 - juryGuiltyVotes);
+            message = $"Veredicto del jurado: {proceeding.Status}.";
+        }
+        catch (Exception ex) { message = $"No se pudo registrar el veredicto: {ex.Message}"; }
+    }
+
+    private void SetFormalSentence(Guid proceedingId)
+    {
+        try
+        {
+            FormalProceeding proceeding = Simulation.FormalJustice.SetSentence(proceedingId, sentenceMonths, sentenceRationale, true);
+            message = $"Sentencia colegiada registrada: {proceeding.SentenceMonths} meses.";
+        }
+        catch (Exception ex) { message = $"No se pudo dictar sentencia: {ex.Message}"; }
+    }
+
+    private void ResolveFormalAppeal(Guid proceedingId, bool uphold)
+    {
+        try
+        {
+            FormalProceeding proceeding = Simulation.FormalJustice.ResolveAppeal(proceedingId, uphold);
+            message = $"Apelación resuelta: {proceeding.AppealStatus}.";
+        }
+        catch (Exception ex) { message = $"No se pudo resolver la apelación: {ex.Message}"; }
+    }
+
+    private void RegisterScienceAdvisor()
+    {
+        try
+        {
+            ScienceAdvisor advisor = Simulation.RegisterScienceAdvisor(scienceAdvisorId, scienceSpecialty);
+            message = $"Asesor/a registrado/a: {advisor.Specialty}.";
+        }
+        catch (Exception ex) { message = $"No se pudo registrar al asesor/a: {ex.Message}"; }
+    }
+
+    private void SubmitScientificRecommendation()
+    {
+        try
+        {
+            ScientificRecommendation recommendation = Simulation.ScienceCouncil.SubmitRecommendation(recommendationTitle,
+                recommendationArea, recommendationAssessment, recommendationUncertainties, new[] { recommendationAdvisorId }, CurrentMonth);
+            message = $"Recomendación científica publicada: {recommendation.Id}.";
+        }
+        catch (Exception ex) { message = $"No se pudo publicar la recomendación: {ex.Message}"; }
+    }
+
+    private void SubmitBioethicsReview()
+    {
+        try
+        {
+            BioethicsReview review = Simulation.Bioethics.Submit(bioethicsName, bioethicsType, bioethicsPurpose,
+                bioethicsConsent, bioethicsClinicalReview, false, bioethicsResponsibleId, CurrentMonth);
+            message = $"Revisión bioética enviada al comité: {review.Id}.";
+        }
+        catch (Exception ex) { message = $"No se pudo enviar la revisión bioética: {ex.Message}"; }
+    }
+
+    private void ReviewCandidateParity()
+    {
+        try
+        {
+            CandidateListParityReview review = Simulation.GenderEquality.ReviewCandidateList(parityWomen, parityMen,
+                parityNonBinary, parityUndisclosed, CurrentMonth, parityReference);
+            message = review.MeetsParity ? "La lista cumple la distribución 50/50 más cercana posible." : "La lista no cumple la paridad 50/50 entre mujeres y hombres.";
+        }
+        catch (Exception ex) { message = $"No se pudo revisar la lista: {ex.Message}"; }
+    }
+
+    private void SubmitPublicSpacePermit()
+    {
+        try
+        {
+            PublicSpacePermit permit = Simulation.PublicSpacePermits.Submit(permitNeighborhoodId, permitOrganizer,
+                permitActivity, permitPlace, Simulation.CurrentDay, permitRequestedDay, permitLaneWidth, permitLaneClear, permitCurveObstacles);
+            message = $"Solicitud de espacio público registrada: {permit.Id}.";
+        }
+        catch (Exception ex) { message = $"No se pudo presentar el permiso: {ex.Message}"; }
+    }
+
+    private void ResolvePublicSpacePermit(Guid permitId, bool approved)
+    {
+        try
+        {
+            PublicSpacePermit permit = Simulation.PublicSpacePermits.Resolve(permitId, approved,
+                approved ? "Aprobado al cumplir los requisitos de seguridad vial." : permitDecisionRationale,
+                Simulation.CurrentDay, permitConcreteRisk, permitAlternativesOffered,
+                permitAlternativesOffered ? permitAlternativeText : null, false);
+            message = $"Solicitud resuelta: {permit.Status}.";
+        }
+        catch (Exception ex) { message = $"No se pudo resolver el permiso: {ex.Message}"; }
+    }
+
+    private void NotifyPublicSpaceEmergency(Guid permitId)
+    {
+        try
+        {
+            PublicSpacePermit permit = Simulation.PublicSpacePermits.NotifyEmergency(permitId, Simulation.CurrentDay);
+            message = $"Emergencia registrada en {permit.Place}. El carril de emergencia se marca como liberado.";
+        }
+        catch (Exception ex) { message = $"No se pudo registrar la emergencia: {ex.Message}"; }
+    }
+
+    private void AppealPublicSpacePermit(Guid permitId)
+    {
+        try
+        {
+            PublicSpacePermit permit = Simulation.PublicSpacePermits.FileAppeal(permitId, Simulation.CurrentDay);
+            message = $"Apelación registrada: {permit.Id}. Debe resolverla una autoridad judicial independiente.";
+        }
+        catch (Exception ex) { message = $"No se pudo apelar: {ex.Message}"; }
+    }
+
+    private void RegisterAISystem()
+    {
+        try
+        {
+            var system = new AISystemRecord(aiName, aiHighImpact, aiOversight, aiExplainable, aiAutonomousDecision)
+            {
+                ResponsiblePersonId = aiResponsibleId,
+                PublicAuditReference = aiAuditReference,
+                DataUseDescription = aiDataUse,
+                EstimatedMonthlyEnergyKwh = aiEnergyEstimate,
+                ImpactAssessmentCompleted = aiImpactAssessment
+            };
+            if (!Simulation.RegisterAISystem(system, out string reason)) throw new InvalidOperationException(reason);
+            message = "Sistema de IA registrado con salvaguardas de supervisión y transparencia.";
+        }
+        catch (Exception ex) { message = $"No se pudo registrar el sistema de IA: {ex.Message}"; }
+    }
+
+    private void SubmitConstitutionalChallenge()
+    {
+        try
+        {
+            FundamentalRight[] rights = challengeHasProtectedRight ? new[] { challengeRight } : Array.Empty<FundamentalRight>();
+            ConstitutionalChallenge challenge = Simulation.ConstitutionalCourt.SubmitChallenge(challengeLawReference,
+                challengeMeasure, rights, challengeContentNeutral, challengeConcreteHarm, challengeAlternativesConsidered, CurrentMonth);
+            message = $"Impugnación constitucional presentada: {challenge.Id}.";
+        }
+        catch (Exception ex) { message = $"No se pudo presentar la impugnación: {ex.Message}"; }
+    }
+
+    private void AssignConstitutionalPanel(Guid challengeId)
+    {
+        try
+        {
+            ConstitutionalChallenge challenge = Simulation.ConstitutionalCourt.AssignPanel(challengeId, CareerJudgeIds(), Random.Shared);
+            message = $"Tribunal constitucional sorteado con {challenge.JudgeIds.Count} jueces.";
+        }
+        catch (Exception ex) { message = $"No se pudo sortear el tribunal: {ex.Message}"; }
+    }
+
+    private void RuleConstitutionalChallenge(Guid challengeId)
+    {
+        try
+        {
+            ConstitutionalChallenge challenge = Simulation.ConstitutionalCourt.Challenges.First(c => c.Id == challengeId);
+            if (challenge.JudgeIds.Count != 3) throw new InvalidOperationException("Falta asignar un tribunal de tres jueces.");
+            var votes = challenge.JudgeIds.Select((id, index) => (id, index))
+                .ToDictionary(x => x.id, x => x.index < constitutionalVotes);
+            ConstitutionalChallenge result = Simulation.ConstitutionalCourt.Rule(challengeId, votes,
+                "Resolución motivada registrada por el tribunal constitucional en el modelo.", CurrentMonth);
+            message = $"Resolución constitucional: {result.Status}.";
+        }
+        catch (Exception ex) { message = $"No se pudo emitir la resolución: {ex.Message}"; }
+    }
+
+    private void CreateHousehold()
+    {
+        try
+        {
+            if (householdResidentId == Guid.Empty) throw new InvalidOperationException("Selecciona un residente.");
+            Household household = Simulation.CreateHousehold(householdName, [householdResidentId], dwellingId == Guid.Empty ? null : dwellingId);
+            selectedHouseholdId = household.Id;
+            householdResidentId = Guid.Empty;
+            message = "Hogar creado. Puedes agregar más residentes sin asumir parentesco.";
+        }
+        catch (Exception ex) { message = $"No se pudo crear el hogar: {ex.Message}"; }
+    }
+
+    private void AddHouseholdResident()
+    {
+        try
+        {
+            if (selectedHouseholdId == Guid.Empty || residentToAddId == Guid.Empty) throw new InvalidOperationException("Selecciona un hogar y un residente.");
+            Simulation.AddResidentToHousehold(selectedHouseholdId, residentToAddId);
+            residentToAddId = Guid.Empty;
+            message = "Residente integrado al hogar y capacidad de vivienda actualizada.";
+        }
+        catch (Exception ex) { message = $"No se pudo integrar al residente: {ex.Message}"; }
+    }
+
+    private void UpdateCivicProfile()
+    {
+        Citizen? citizen = Simulation.Population.FindCitizen(profileCitizenId);
+        if (citizen is null) { message = "Selecciona un residente."; return; }
+        citizen.SetCivicProfile(isStudent, hasCareResponsibilities, hasDisability, isIll);
+        message = $"Perfil de {citizen.Name} actualizado.";
+    }
+
+    private void EnrollCommunityWork()
+    {
+        try
+        {
+            Citizen citizen = Simulation.Population.FindCitizen(communityCitizenId) ?? throw new InvalidOperationException("Selecciona un residente.");
+            Simulation.CommunityWork.Register(citizen, communityTaskName, communityTaskType, communityWeeklyHours);
+            message = $"Participación comunitaria de {citizen.Name} registrada.";
+        }
+        catch (Exception ex) { message = $"No se pudo registrar la participación: {ex.Message}"; }
+    }
+
+    private void RemoveCommunityParticipant(Guid citizenId)
+    {
+        Simulation.CommunityWork.Remove(citizenId);
+        message = "La participación comunitaria fue retirada. Los derechos fundamentales y el ingreso básico no cambian.";
+    }
+
+    private void RegisterResource()
+    {
+        try
+        {
+            Simulation.Environment.RegisterResource(resourceName, resourceInitialQuantity);
+            selectedResourceName = resourceName.Trim();
+            message = $"Reserva de {resourceName} registrada.";
+        }
+        catch (Exception ex) { message = $"No se pudo registrar el recurso: {ex.Message}"; }
+    }
+
+    private void SubmitExtraction()
+    {
+        try
+        {
+            Guid[] affected = Simulation.Neighborhoods.Neighborhoods.Select(n => n.Id).ToArray();
+            ExtractionProposal proposal = Simulation.Environment.SubmitExtractionProposal(selectedResourceName, extractionAmount,
+                extractionPurpose, affected, CurrentMonth);
+            selectedExtractionProposalId = proposal.Id;
+            message = "Propuesta enviada a todos los barrios. La extracción permanece bloqueada hasta contar con todos los votos afirmativos e informados.";
+        }
+        catch (Exception ex) { message = $"No se pudo presentar la propuesta: {ex.Message}"; }
+    }
+
+    private void RecordExtractionVote()
+    {
+        try
+        {
+            if (selectedExtractionProposalId == Guid.Empty || voteNeighborhoodId == Guid.Empty) throw new InvalidOperationException("Selecciona propuesta y barrio.");
+            var vote = new CommunityConsentVote(voteNeighborhoodId, consentYes, consentNo, consentAbstentions,
+                disclosureVersion, informedConsentConfirmed, CurrentMonth);
+            ExtractionProposal proposal = Simulation.Environment.RecordCommunityVote(selectedExtractionProposalId, vote);
+            message = $"Voto registrado. Estado de la propuesta: {proposal.Status}.";
+        }
+        catch (Exception ex) { message = $"No se pudo registrar el voto: {ex.Message}"; }
+    }
+
+    private void ExecuteExtraction(Guid proposalId)
+    {
+        try
+        {
+            ExtractionRecord record = Simulation.Environment.ExecuteExtraction(proposalId, CurrentMonth);
+            message = $"Extracción autorizada y registrada: {record.Amount} unidades de {record.ResourceName}.";
+        }
+        catch (Exception ex) { message = $"No se pudo ejecutar la extracción: {ex.Message}"; }
+    }
+
+    private void OpenNeighborhoodElection()
+    {
+        try
+        {
+            Guid[] candidates = new[] { candidateOneId, candidateTwoId }.Where(id => id != Guid.Empty).Distinct().ToArray();
+            NeighborhoodElectionSession session = Simulation.OpenNeighborhoodElection(electionNeighborhoodId, candidates, reElectionAuthorized);
+            electionSessionId = session.Id;
+            electionVoterId = Guid.Empty;
+            message = "Elección abierta. Cada residente del barrio puede emitir un solo voto o abstenerse.";
+        }
+        catch (Exception ex) { message = $"No se pudo abrir la elección: {ex.Message}"; }
+    }
+
+    private void CastElectionBallot()
+    {
+        try
+        {
+            if (electionSessionId == Guid.Empty || electionVoterId == Guid.Empty) throw new InvalidOperationException("Selecciona elección y votante.");
+            Guid? vote = electionVoteCandidateId == Guid.Empty ? null : electionVoteCandidateId;
+            NeighborhoodElectionSession session = Simulation.CastNeighborhoodBallot(electionSessionId, electionVoterId, vote);
+            message = $"Voto registrado: {session.Ballots.Count} de {session.EligibleVoterIds.Count}.";
+        }
+        catch (Exception ex) { message = $"No se pudo registrar el voto: {ex.Message}"; }
+    }
+
+    private void CloseElection()
+    {
+        try
+        {
+            ElectionResult result = Simulation.CloseNeighborhoodElection(electionSessionId, representativeSalary, lowestPublicWage);
+            message = $"Elección cerrada. Ganó {CitizenName(result.WinnerId)} con {result.VotesReceived} votos válidos.";
+        }
+        catch (Exception ex) { message = $"No se pudo cerrar la elección: {ex.Message}"; }
+    }
+
+    private void RecordCongressBallot()
+    {
+        try
+        {
+            if (congressVoterId == Guid.Empty) throw new InvalidOperationException("Selecciona al representante que vota.");
+            if (!Simulation.Democracy.Mandates.Any(m => m.Office == "Representante vecinal" && m.CitizenId == congressVoterId && m.IsActiveAt(CurrentMonth)))
+                throw new InvalidOperationException("Solo un representante vecinal con mandato vigente puede votar.");
+            if (congressBallots.ContainsKey(congressVoterId)) throw new InvalidOperationException("Ese representante ya emitió su voto.");
+            congressBallots.Add(congressVoterId, congressCandidateId == Guid.Empty ? null : congressCandidateId);
+            message = $"Voto de Congreso capturado ({congressBallots.Count}).";
+        }
+        catch (Exception ex) { message = $"No se pudo registrar el voto: {ex.Message}"; }
+    }
+
+    private void CompleteCongressElection()
+    {
+        try
+        {
+            IReadOnlyList<Mandate> elected = Simulation.FormCongress(congressBallots, congressReelectionApproved,
+                representativeSalary, lowestPublicWage);
+            message = $"Congreso conformado con {elected.Count} integrantes por dos años.";
+            congressBallots.Clear();
+        }
+        catch (Exception ex) { message = $"No se pudo conformar el Congreso: {ex.Message}"; }
+    }
+
+    private void RecordExecutiveBallot()
+    {
+        try
+        {
+            if (executiveVoterId == Guid.Empty) throw new InvalidOperationException("Selecciona al congresista que vota.");
+            if (!Simulation.Democracy.ActiveCongressMembers(CurrentMonth).Any(m => m.CitizenId == executiveVoterId))
+                throw new InvalidOperationException("Solo un congresista vigente puede votar.");
+            if (executiveBallots.ContainsKey(executiveVoterId)) throw new InvalidOperationException("Ese congresista ya registró su papeleta.");
+            Guid[] choices = new[] { executiveCandidateOneId, executiveCandidateTwoId, executiveCandidateThreeId,
+                executiveCandidateFourId, executiveCandidateFiveId }.Where(id => id != Guid.Empty).ToArray();
+            if (choices.Length != 0 && (choices.Length != 5 || choices.Distinct().Count() != 5))
+                throw new InvalidOperationException("Selecciona cinco residentes distintos o deja todos los campos en abstención.");
+            executiveBallots.Add(executiveVoterId, choices);
+            message = $"Papeleta ejecutiva capturada ({executiveBallots.Count}).";
+        }
+        catch (Exception ex) { message = $"No se pudo registrar el voto: {ex.Message}"; }
+    }
+
+    private void CompleteExecutiveElection()
+    {
+        try
+        {
+            IReadOnlyList<ExecutiveCouncilMember> selected = Simulation.ElectExecutiveCouncil(executiveBallots,
+                representativeSalary, lowestPublicWage);
+            message = $"Consejo Ejecutivo elegido con {selected.Count} integrantes.";
+            executiveBallots.Clear();
+        }
+        catch (Exception ex) { message = $"No se pudo elegir el Consejo Ejecutivo: {ex.Message}"; }
+    }
+
+    private void ToggleComptrollerVolunteer(Guid citizenId, bool selected)
+    {
+        if (selected) comptrollerVolunteerIds.Add(citizenId);
+        else comptrollerVolunteerIds.Remove(citizenId);
+    }
+
+    private void DrawComptrollership()
+    {
+        try
+        {
+            IReadOnlyList<ComptrollerMember> selected = Simulation.DrawComptrollership(comptrollerVolunteerIds,
+                representativeSalary, lowestPublicWage);
+            comptrollerVolunteerIds.Clear();
+            message = $"Contraloría sorteada: {selected.Count} integrantes con periodos escalonados.";
+        }
+        catch (Exception ex) { message = $"No se pudo sortear la Contraloría: {ex.Message}"; }
+    }
+
+    private void SubmitBill()
+    {
+        try
+        {
+            OversightBill bill = Simulation.Democracy.SubmitBill(billTitle, billDescription, CurrentMonth);
+            selectedBillId = bill.Id;
+            message = "Iniciativa registrada para votación del Congreso.";
+        }
+        catch (Exception ex) { message = $"No se pudo registrar la iniciativa: {ex.Message}"; }
+    }
+
+    private void VoteBillInCongress()
+    {
+        try
+        {
+            OversightBill bill = Simulation.RecordCongressBillVote(selectedBillId, billYes, billNo, billAbstentions);
+            message = $"Resultado del Congreso: {bill.Status}.";
+        }
+        catch (Exception ex) { message = $"No se pudo registrar la votación: {ex.Message}"; }
+    }
+
+    private void VoteBillInNeighborhood()
+    {
+        try
+        {
+            OversightBill bill = Simulation.RecordNeighborhoodBillVote(selectedBillId, billNeighborhoodId,
+                new AssemblyVoteSummary(assemblyYes, assemblyNo, assemblyAbstentions));
+            message = $"Voto vecinal guardado. Estado de la iniciativa: {bill.Status}.";
+        }
+        catch (Exception ex) { message = $"No se pudo guardar el voto vecinal: {ex.Message}"; }
+    }
+
+    private void RecordConsultation(Guid billId)
+    {
+        try
+        {
+            OversightBill bill = Simulation.Democracy.RecordCitywideConsultation(billId, consultationYes, consultationNo, 0);
+            message = $"Consulta ciudadana concluida: {bill.Status}.";
+        }
+        catch (Exception ex) { message = $"No se pudo resolver la consulta: {ex.Message}"; }
+    }
+
+    private void RegisterPublicOfficial()
+    {
+        try
+        {
+            Simulation.Accountability.RegisterOfficial(officialCitizenId, officialOffice, officialSalary, lowestPublicWage, CurrentMonth, officialTermMonths);
+            message = "Funcionario registrado. La declaración patrimonial y los actos posteriores deben publicarse por separado.";
+        }
+        catch (Exception ex) { message = $"No se pudo registrar al funcionario: {ex.Message}"; }
+    }
+
+    private void PublishAssets()
+    {
+        try
+        {
+            int year = CurrentMonth / 12 + 1;
+            AssetDeclaration declaration = Simulation.Accountability.PublishAssetDeclaration(assetCitizenId, year, assetTotal, assetSummary, CurrentMonth);
+            message = $"Declaración patrimonial publicada, revisión {declaration.Revision}.";
+        }
+        catch (Exception ex) { message = $"No se pudo publicar la declaración: {ex.Message}"; }
+    }
+
+    private void PublishPublicContract()
+    {
+        try
+        {
+            PublicContractRecord contract = Simulation.Accountability.PublishContract(contractBuyer, contractSupplier, contractPurpose,
+                contractAmount, null, CurrentMonth, contractReference);
+            message = $"Contrato público publicado: {contract.Id}.";
+        }
+        catch (Exception ex) { message = $"No se pudo publicar el contrato: {ex.Message}"; }
+    }
+
+    private void FileAppeal(Guid proceedingId)
+    {
+        try
+        {
+            FormalProceeding proceeding = Simulation.FormalJustice.FileAppeal(proceedingId, CurrentMonth);
+            message = $"Apelación registrada. Estado: {proceeding.Status}.";
+        }
+        catch (Exception ex) { message = $"No se pudo presentar la apelación: {ex.Message}"; }
+    }
+
+    private void ResolvePublicFinding(Guid findingId, bool proven)
+    {
+        try
+        {
+            AuditFinding finding = Simulation.Accountability.ResolveMisconduct(findingId, proven, proven, CurrentMonth, findingResolution);
+            message = proven
+                ? $"Falta acreditada: {CitizenName(finding.SubjectCitizenId)} quedó descalificado/a del cargo."
+                : "La denuncia no fue acreditada; se cierra sin sanción.";
+        }
+        catch (Exception ex) { message = $"No se pudo resolver la investigación: {ex.Message}"; }
+    }
+
+    private void ResolveExternalAuditSample()
+    {
+        try
+        {
+            ExternalAuditSample sample = Simulation.AuditWorkflow.ResolveExternalReview(selectedExternalSampleId,
+                externalAuditDiscrepancy, externalAuditFindings, CurrentMonth);
+            message = $"Revisión externa publicada: discrepancia {(sample.DiscrepancyFound == true ? "detectada" : "no detectada")}.";
+        }
+        catch (Exception ex) { message = $"No se pudo publicar la revisión externa: {ex.Message}"; }
+    }
+
+    private void RespondToScientificRecommendation(Guid recommendationId)
+    {
+        try
+        {
+            bool authorized = Simulation.Accountability.Officials.Any(o => o.CitizenId == scienceDecisionMakerId && o.Status == OfficialStatus.Active &&
+                (o.Office.Contains("Congres", StringComparison.OrdinalIgnoreCase) || o.Office.Contains("Ejecutivo", StringComparison.OrdinalIgnoreCase) || o.Office.Contains("Representante", StringComparison.OrdinalIgnoreCase)));
+            if (!authorized) throw new InvalidOperationException("La respuesta debe firmarla una autoridad electa con cargo vigente.");
+            ScientificRecommendation item = Simulation.ScienceCouncil.RecordGovernmentResponse(recommendationId,
+                scienceDecisionMakerId, scienceRecommendationAccepted, scienceGovernmentResponse, CurrentMonth);
+            message = $"Respuesta institucional registrada para {item.Title}.";
+        }
+        catch (Exception ex) { message = $"No se pudo registrar la respuesta: {ex.Message}"; }
+    }
+
+    private void ResolveBioethicsReview(Guid reviewId, bool approved)
+    {
+        try
+        {
+            BioethicsReview review = Simulation.Bioethics.Resolve(reviewId, approved, bioethicsDecisionRationale, CurrentMonth);
+            message = $"Revisión bioética: {review.Status}.";
+        }
+        catch (Exception ex) { message = $"No se pudo resolver la revisión bioética: {ex.Message}"; }
+    }
+
+    private void PublishGenderBudgetAudit()
+    {
+        try
+        {
+            GenderBudgetAudit audit = Simulation.GenderEquality.PublishBudgetAudit(CurrentMonth / 12 + 1,
+                genderBudgetArea, genderBudgetImpact, genderBudgetCorrections, CurrentMonth);
+            message = $"Auditoría presupuestaria de género publicada: {audit.Id}.";
+        }
+        catch (Exception ex) { message = $"No se pudo publicar la auditoría presupuestaria: {ex.Message}"; }
+    }
+
+    private Guid[] TechnicalAuditorIds() => Simulation.Accountability.Officials
+        .Where(o => o.Status == OfficialStatus.Active && o.Office.Contains("auditor técnico", StringComparison.OrdinalIgnoreCase))
+        .Select(o => o.CitizenId).Distinct().ToArray();
+
+    private void AssignTwoAuditorReview()
+    {
+        try
+        {
+            if (auditEntityId == Guid.Empty) throw new InvalidOperationException("Selecciona la persona o entidad que se auditará.");
+            AuditAssignment assignment = Simulation.AuditWorkflow.AssignTwoAuditors(auditEntityId, auditEntityType,
+                auditEntityReference, TechnicalAuditorIds(), CurrentMonth, Random.Shared);
+            selectedAuditAssignmentId = assignment.Id;
+            message = $"Auditoría asignada a dos personas: {string.Join(" y ", assignment.AuditorIds.Select(CitizenName))}.";
+        }
+        catch (Exception ex) { message = $"No se pudo asignar la auditoría: {ex.Message}"; }
+    }
+
+    private void RecordAuditAccess()
+    {
+        try
+        {
+            AuditAssignment assignment = Simulation.AuditWorkflow.RecordAccess(selectedAuditAssignmentId, selectedAuditAuditorId, CurrentMonth, auditAction);
+            message = $"Acceso auditor registrado. Estado: {assignment.Status}.";
+        }
+        catch (Exception ex) { message = $"No se pudo registrar el acceso: {ex.Message}"; }
+    }
+
+    private void RecordAuditChange()
+    {
+        try
+        {
+            AuditAssignment assignment = Simulation.AuditWorkflow.RecordChange(selectedAuditAssignmentId, selectedAuditAuditorId,
+                auditSection, auditChangeDescription, CurrentMonth);
+            message = $"Cambio registrado en secuencia {assignment.Changes.Count}.";
+        }
+        catch (Exception ex) { message = $"No se pudo registrar el cambio: {ex.Message}"; }
+    }
+
+    private void SignAuditReport()
+    {
+        try
+        {
+            AuditAssignment assignment = Simulation.AuditWorkflow.SignReport(selectedAuditAssignmentId, selectedAuditAuditorId, CurrentMonth, auditReportHash);
+            message = $"Firma de responsabilidad registrada. Firmas: {assignment.Signatures.Count}/2.";
+        }
+        catch (Exception ex) { message = $"No se pudo firmar el informe: {ex.Message}"; }
+    }
+
+    private void CloseAuditAssignment()
+    {
+        try
+        {
+            AuditAssignment assignment = Simulation.AuditWorkflow.CloseAudit(selectedAuditAssignmentId, CurrentMonth);
+            message = $"Auditoría cerrada: {assignment.Id}.";
+        }
+        catch (Exception ex) { message = $"No se pudo cerrar la auditoría: {ex.Message}"; }
+    }
+
+    private void FileAnonymousIntegrityReport()
+    {
+        try
+        {
+            if (anonymousSubjectId == Guid.Empty) throw new InvalidOperationException("Selecciona a la persona investigada.");
+            AnonymousIntegrityReport report = Simulation.AuditWorkflow.FileAnonymousReport(anonymousSubjectId,
+                anonymousAllegation, anonymousEvidence, CurrentMonth);
+            Simulation.Accountability.ReportMisconduct(anonymousSubjectId, anonymousAllegation, CurrentMonth);
+            message = $"Denuncia anónima recibida y turnada a revisión: {report.Id}. La identidad de la persona denunciante no se registra.";
+        }
+        catch (Exception ex) { message = $"No se pudo presentar la denuncia: {ex.Message}"; }
+    }
+
+    private void SelectExternalAuditSample()
+    {
+        try
+        {
+            Guid[] closed = Simulation.AuditWorkflow.Assignments.Where(a => a.Status == AuditAssignmentStatus.Closed).Select(a => a.Id).ToArray();
+            Guid[] external = Simulation.Accountability.Officials.Where(o => o.Status == OfficialStatus.Active && o.Office.Contains("auditor externo", StringComparison.OrdinalIgnoreCase))
+                .Select(o => o.CitizenId).Distinct().ToArray();
+            IReadOnlyList<ExternalAuditSample> samples = Simulation.AuditWorkflow.SelectRandomTenPercentForExternalReview(closed, external, CurrentMonth, Random.Shared);
+            message = $"Se sortearon {samples.Count} revisiones externas.";
+        }
+        catch (Exception ex) { message = $"No se pudo seleccionar la muestra externa: {ex.Message}"; }
+    }
+
+    private void ResolvePublicSpaceAppeal(Guid permitId, bool upholdDenial)
+    {
+        try
+        {
+            Guid[] judges = CareerJudgeIds();
+            if (judges.Length == 0) throw new InvalidOperationException("Registra al menos un juez de carrera para resolver apelaciones.");
+            Guid judgeId = judges[Random.Shared.Next(judges.Length)];
+            PublicSpacePermit permit = Simulation.PublicSpacePermits.ResolveAppeal(permitId, upholdDenial, judgeId,
+                upholdDenial ? "La negativa se confirma tras revisión judicial." : "La negativa se revoca tras revisión judicial.", Simulation.CurrentDay);
+            message = $"Apelación resuelta por juez sorteado: {permit.Status}.";
+        }
+        catch (Exception ex) { message = $"No se pudo resolver la apelación: {ex.Message}"; }
+    }
+
+    private string CitizenName(Guid id) => Simulation.Population.FindCitizen(id)?.Name ?? "Persona no disponible";
+    private string NeighborhoodName(Guid id) => Simulation.Neighborhoods.FindNeighborhood(id)?.Name ?? "Barrio no disponible";
+}

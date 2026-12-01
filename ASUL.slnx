@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="src/ASUL.Core/ASUL.Core.csproj" />
+  <Project Path="src/ASUL.Infrastructure/ASUL.Infrastructure.csproj" />
+  <Project Path="src/ASUL.Web/ASUL.Web.csproj" />
+  <Project Path="tests/ASUL.Core.Tests/ASUL.Core.Tests.csproj" />
+</Solution>

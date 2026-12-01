@@ -1,0 +1,15 @@
+# Build output
+**/bin/
+**/obj/
+.vs/
+.vscode/
+
+# User data and local saves
+*.user
+*.suo
+*.cache
+saves/*.json
+
+# OS
+.DS_Store
+Thumbs.db
